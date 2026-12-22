@@ -8,7 +8,6 @@ using Microsoft.VisualStudio.Razor.IntegrationTests.Extensions;
 using Microsoft.VisualStudio.Razor.IntegrationTests.InProcess;
 using Microsoft.VisualStudio.Text.Editor.Commanding.Commands;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.VisualStudio.Razor.IntegrationTests;
 
@@ -357,6 +356,7 @@ public class RenameTests(ITestOutputHelper testOutputHelper) : AbstractRazorEdit
 
         var view = await TestServices.Editor.GetActiveTextViewAsync(cancellationToken);
         var buffer = view.GetBufferContainingCaret();
+        Assert.NotNull(buffer);
 
         var commandArgs = new RenameCommandArgs(view, buffer);
 

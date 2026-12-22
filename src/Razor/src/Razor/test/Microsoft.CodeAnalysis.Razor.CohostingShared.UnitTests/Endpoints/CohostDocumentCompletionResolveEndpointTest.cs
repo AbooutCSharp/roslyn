@@ -4,12 +4,10 @@
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Razor.Test.Common;
-using Microsoft.CodeAnalysis.CSharp.Formatting;
 using Microsoft.CodeAnalysis.LanguageServer;
 using Microsoft.CodeAnalysis.Razor.Completion;
 using Microsoft.CodeAnalysis.Razor.Protocol;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.VisualStudio.Razor.LanguageClient.Cohost;
 
@@ -99,7 +97,7 @@ public class CohostDocumentCompletionResolveEndpointTest(ITestOutputHelper testO
         Assert.NotNull(tdi);
         Assert.Equal(document.GetURI(), tdi.DocumentUri);
 
-        var result = await endpoint.GetTestAccessor().HandleRequestAsync(request, document, CSharpSyntaxFormattingOptions.Default, DisposalToken);
+        var result = await endpoint.GetTestAccessor().HandleRequestAsync(request, document, DisposalToken);
 
         Assert.NotNull(result);
 #if VSCODE

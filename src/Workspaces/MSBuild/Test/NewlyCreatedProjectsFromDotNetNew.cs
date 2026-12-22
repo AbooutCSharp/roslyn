@@ -11,14 +11,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Shared.Extensions;
+using Microsoft.CodeAnalysis.UnitTests;
 using Microsoft.Extensions.Logging;
 using Roslyn.Test.Utilities;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.CodeAnalysis.MSBuild.UnitTests;
 
-public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase
+public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase, IClassFixture<ProjectGuardFiles>
 {
     // When running on Helix the machine will only have the expected SDK
     // installed. However, when running on developer machines there could
@@ -56,7 +56,8 @@ public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase
         }
     }
 
-    public NewlyCreatedProjectsFromDotNetNew(ITestOutputHelper testOutput) : base(testOutput)
+    public NewlyCreatedProjectsFromDotNetNew(ITestOutputHelper testOutput, ProjectGuardFiles projectGuardFiles)
+        : base(testOutput, projectGuardFiles)
     {
     }
 
@@ -67,6 +68,8 @@ public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase
     [MemberData(nameof(GetCSharpProjectTemplateNames), DisableDiscoveryEnumeration = false)]
     public Task ValidateCSharpTemplateProjects(string templateName)
     {
+        SkipIfTemplateIsUnsupported(templateName);
+
         return AssertTemplateProjectLoadsCleanlyAsync(templateName, LanguageNames.CSharp);
     }
 
@@ -77,6 +80,8 @@ public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase
     [MemberData(nameof(GetVisualBasicProjectTemplateNames), DisableDiscoveryEnumeration = false)]
     public async Task ValidateVisualBasicTemplateProjects(string templateName)
     {
+        SkipIfTemplateIsUnsupported(templateName);
+
         var ignoredDiagnostics = !ExecutionConditionUtil.IsWindows
             ? [
                 // Type 'Global.Microsoft.VisualBasic.ApplicationServices.ApplicationBase' is not defined.
@@ -86,6 +91,17 @@ public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase
             : Array.Empty<string>();
 
         await AssertTemplateProjectLoadsCleanlyAsync(templateName, LanguageNames.VisualBasic, ignoredDiagnostics);
+    }
+
+    private static void SkipIfTemplateIsUnsupported(string templateName)
+    {
+        Assert.SkipWhen(
+            ExcludeMauiTemplates && templateName.StartsWith("maui"),
+            "Maui templates require additional dotnet workloads to be installed.");
+
+        Assert.SkipWhen(
+            !ExecutionConditionUtil.IsWindows && (templateName.StartsWith("wpf") || templateName.StartsWith("winforms")),
+            "WPF and WinForms templates require Windows targeting and fail with NETSDK1100 on non-Windows platforms.");
     }
 
     public static TheoryData<string> GetCSharpProjectTemplateNames()
@@ -131,19 +147,6 @@ public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase
             // Some templates may list multiple short names for the same template. It
             // will suffice to take the first short name.
             var templateShortName = columns[1].Split(',').First();
-
-            if (ExcludeMauiTemplates && templateShortName.StartsWith("maui"))
-            {
-                continue;
-            }
-
-            // WPF and WinForms templates require Windows targeting and fail with
-            // NETSDK1100 on non-Windows platforms.
-            if (!ExecutionConditionUtil.IsWindows &&
-                (templateShortName.StartsWith("wpf") || templateShortName.StartsWith("winforms")))
-            {
-                continue;
-            }
 
             templateNames.Add(templateShortName);
         }
@@ -214,7 +217,7 @@ public class NewlyCreatedProjectsFromDotNetNew : MSBuildWorkspaceTestBase
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("command: dotnet workload restore"))
             {
-                throw new InvalidOperationException($"The '{templateName}' template requires additional dotnet workloads to be installed. It should be excluded during template discovery. " + ex.Message);
+                throw new InvalidOperationException($"The '{templateName}' template requires additional dotnet workloads to be installed. It should be skipped by {nameof(SkipIfTemplateIsUnsupported)}. " + ex.Message);
             }
         }
 

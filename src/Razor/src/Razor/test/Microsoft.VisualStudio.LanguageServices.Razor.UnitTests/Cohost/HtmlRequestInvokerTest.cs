@@ -16,7 +16,6 @@ using Microsoft.CodeAnalysis.Razor.Remote;
 using Microsoft.CodeAnalysis.Razor.Telemetry;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.VisualStudio.Razor.LanguageClient.Cohost;
 
@@ -41,18 +40,18 @@ public class HtmlRequestInvokerTest(ITestOutputHelper testOutput) : VisualStudio
         var htmlDocumentUri = new Uri("file://File.razor.html", UriKind.Absolute);
         var requestValidator = (object request) =>
         {
-            var diagnosticParams = Assert.IsType<VSInternalDiagnosticParams>(request);
-            Assert.Equal(htmlDocumentUri, diagnosticParams.TextDocument!.DocumentUri.GetRequiredSystemUri());
+            var diagnosticParams = Assert.IsType<DocumentDiagnosticParams>(request);
+            Assert.Equal(htmlDocumentUri, diagnosticParams.TextDocument.DocumentUri.GetRequiredSystemUri());
         };
 
-        var diagnosticRequest = new VSInternalDiagnosticParams
+        var diagnosticRequest = new DocumentDiagnosticParams
         {
             TextDocument = new TextDocumentIdentifier { DocumentUri = document.GetURI() }
         };
 
-        await MakeHtmlRequestAsync(document, htmlDocumentUri, requestValidator, VSInternalMethods.DocumentPullDiagnosticName, diagnosticRequest);
+        await MakeHtmlRequestAsync(document, htmlDocumentUri, requestValidator, Methods.TextDocumentDiagnosticName, diagnosticRequest);
 
-        Assert.Equal(document.GetURI(), diagnosticRequest.TextDocument!.DocumentUri);
+        Assert.Equal(document.GetURI(), diagnosticRequest.TextDocument.DocumentUri);
     }
 
     [Fact]

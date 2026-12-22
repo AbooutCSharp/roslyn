@@ -19,7 +19,7 @@ namespace Roslyn.VisualStudio.NewIntegrationTests.CSharp;
 [Trait(Traits.Feature, Traits.Features.Build)]
 public class CSharpBuild : AbstractIntegrationTest
 {
-    public override async Task InitializeAsync()
+    public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync().ConfigureAwait(true);
         await TestServices.SolutionExplorer.CreateSolutionAsync(nameof(CSharpBuild), HangMitigatingCancellationToken);
@@ -27,7 +27,7 @@ public class CSharpBuild : AbstractIntegrationTest
         await TestServices.SolutionExplorer.RestoreNuGetPackagesAsync(HangMitigatingCancellationToken);
     }
 
-    [IdeFact]
+    [IdeFact(Skip = "https://github.com/dotnet/roslyn/issues/85704")]
     public async Task BuildProject()
     {
         await TestServices.Editor.SetTextAsync("""

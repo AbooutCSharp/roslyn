@@ -29,6 +29,7 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
     private readonly ILogger? _logger;
     private readonly IBinLogPathProvider? _binaryLogPathProvider;
     private readonly int? _maxNodeCount;
+    private readonly Action<Process>? _beforeKillHungBuildHostProcess;
 
     private readonly SemaphoreSlim _gate = new(initialCount: 1);
     private readonly Dictionary<BuildHostProcessKind, BuildHostProcess> _processes = [];
@@ -43,7 +44,8 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
         ImmutableDictionary<string, string>? globalMSBuildProperties = null,
         IBinLogPathProvider? binaryLogPathProvider = null,
         int? maxNodeCount = null,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null,
+        Action<Process>? beforeKillHungBuildHostProcess = null)
     {
         _knownCommandLineParserLanguages = knownCommandLineParserLanguages;
         _globalMSBuildProperties = globalMSBuildProperties ?? ImmutableDictionary<string, string>.Empty;
@@ -51,6 +53,7 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
         _loggerFactory = loggerFactory;
         _logger = loggerFactory?.CreateLogger<BuildHostProcessManager>();
         _maxNodeCount = maxNodeCount;
+        _beforeKillHungBuildHostProcess = beforeKillHungBuildHostProcess;
     }
 
     /// <summary>
@@ -121,7 +124,7 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
             var process = Process.Start(processStartInfo);
             Contract.ThrowIfNull(process, "Process.Start failed to launch a process.");
 
-            var buildHostProcess = new BuildHostProcess(process, _loggerFactory);
+            var buildHostProcess = new BuildHostProcess(process, _loggerFactory, _beforeKillHungBuildHostProcess);
 
             try
             {
@@ -134,7 +137,7 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
                 throw new Exception($"The build host was started but we were unable to connect to it's pipe. The process exited with {process.ExitCode}. Process output:{Environment.NewLine}{buildHostProcess.GetBuildHostProcessOutput()}", innerException: e);
             }
 
-            string processPath;
+            string? processPath;
 
             try
             {
@@ -150,8 +153,6 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
                 // When running on .NET Core, we need to find the right SDK location that can load our project and restart the BuildHost if required.
                 // When dotnetPath is null, the BuildHost is started with the default dotnet executable, which may not be the right one for the project.
 
-                processPath = GetProcessPath();
-
                 // The running BuildHost will be able to search through all the SDK install locations for a usable MSBuild instance.
                 var msbuildLocation = await buildHostProcess.BuildHost.FindBestMSBuildAsync(projectOrSolutionFilePath, cancellationToken).ConfigureAwait(false);
                 if (msbuildLocation is null)
@@ -162,11 +163,29 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
                 // The layout of the SDK is such that the dotnet executable is always at the same relative path from the MSBuild location.
                 dotnetPath = Path.GetFullPath(Path.Combine(msbuildLocation.Path, $"../../{DotnetExecutable}"));
 
-                // If the dotnetPath is null or the file doesn't exist, we can't do anything about it; the BuildHost will just use the default dotnet executable.
-                // If the dotnetPath is the same as processPath then we are already running from the right dotnet executable, so we don't need to relaunch.
-                if (dotnetPath is null || processPath == dotnetPath || !File.Exists(dotnetPath))
+                // If the file doesn't exist, we can't do anything about it; the BuildHost will just use the default dotnet executable.
+                if (!File.Exists(dotnetPath))
                 {
                     return buildHostProcess;
+                }
+
+                processPath = msbuildLocation.BuildHostProcessPath;
+                if (processPath is null)
+                {
+                    _logger?.LogWarning("The .NET BuildHost did not report its process path; restarting with the dotnet executable for the selected SDK at {DotnetPath}.", dotnetPath);
+                }
+                else if (PathUtilities.Comparer.Equals(processPath, dotnetPath))
+                {
+                    // The executable matches, but this first launch didn't pass an explicit dotnetPath, so it inherited our
+                    // DOTNET_ROOT* and DOTNET_HOST_PATH values unchanged. Those can still point at another installation
+                    // (affecting runtime resolution and tasks that launch dotnet). Relaunching with an explicit dotnetPath
+                    // normalizes them, so we only reuse this process when the inherited values are compatible.
+                    if (HasCompatibleDotNetEnvironment(processStartInfo.Environment, dotnetPath))
+                    {
+                        return buildHostProcess;
+                    }
+
+                    _logger?.LogInformation(".NET BuildHost environment conflicts with the selected SDK at {DotnetPath}; restarting with a normalized environment.", dotnetPath);
                 }
             }
             catch (Exception e)
@@ -179,16 +198,10 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
 
             // We need to relaunch the .NET BuildHost from a different dotnet instance.
             await buildHostProcess.DisposeAsync().ConfigureAwait(false);
-            _logger?.LogInformation(".NET BuildHost started from {ProcessPath} reloading to start from {DotnetPath} to match necessary SDK location.", processPath, dotnetPath);
+            _logger?.LogInformation(".NET BuildHost started from {ProcessPath} reloading to start from {DotnetPath} to match necessary SDK location.", processPath ?? "<unknown>", dotnetPath);
 
             return await NoLock_GetBuildHostAsync(buildHostKind, projectOrSolutionFilePath, dotnetPath, cancellationToken).ConfigureAwait(false);
         }
-
-#if NET
-        static string GetProcessPath() => Environment.ProcessPath ?? throw new InvalidOperationException("Unable to determine the path of the current process.");
-#else
-        static string GetProcessPath() => Process.GetCurrentProcess().MainModule?.FileName ?? throw new InvalidOperationException("Unable to determine the path of the current process.");
-#endif
     }
 
     internal static ProcessStartInfo CreateBuildHostStartInfo(BuildHostProcessKind buildHostKind, string pipeName, string? dotnetPath)
@@ -200,6 +213,27 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
             BuildHostProcessKind.Mono => CreateMonoBuildHostStartInfo(pipeName),
             _ => throw ExceptionUtilities.UnexpectedValue(buildHostKind)
         };
+    }
+
+    internal static bool HasCompatibleDotNetEnvironment(IDictionary<string, string?> environment, string dotnetPath)
+    {
+        var dotnetDirectory = Path.GetDirectoryName(dotnetPath);
+        foreach (var (key, value) in environment)
+        {
+            if (key.StartsWith("DOTNET_ROOT", Environment.EnvironmentVariableComparison)
+                && !PathUtilities.Comparer.Equals(value, dotnetDirectory))
+            {
+                return false;
+            }
+
+            if (string.Equals(key, "DOTNET_HOST_PATH", Environment.EnvironmentVariableComparison)
+                && !PathUtilities.Comparer.Equals(value, dotnetPath))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private void BuildHostProcess_Disconnected(object? sender, EventArgs e)
@@ -252,6 +286,20 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
         {
             FileName = dotnetPath ?? DotnetExecutable,
         };
+
+        if (dotnetPath is not null)
+        {
+            // Clear architecture-specific roots so they cannot override the selected installation.
+            foreach (var key in processStartInfo.Environment.Keys
+                .Where(static key => key.StartsWith("DOTNET_ROOT", Environment.EnvironmentVariableComparison))
+                .ToArray())
+            {
+                processStartInfo.Environment.Remove(key);
+            }
+
+            processStartInfo.Environment["DOTNET_ROOT"] = Path.GetDirectoryName(dotnetPath);
+            processStartInfo.Environment["DOTNET_HOST_PATH"] = dotnetPath;
+        }
 
         // We need to roll forward to the latest runtime, since the project may be using an SDK (or an SDK required runtime) newer than we ourselves built with.
         // We set the environment variable since --roll-forward LatestMajor doesn't roll forward to prerelease SDKs otherwise.
@@ -436,6 +484,7 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
     {
         private readonly ILogger? _logger;
         private readonly Process _process;
+        private readonly Action<Process>? _beforeKillHungBuildHostProcess;
         private RpcClient? _rpcClient;
         private RemoteBuildHost? _buildHost;
 
@@ -447,10 +496,11 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
 
         private int _disposed = 0;
 
-        public BuildHostProcess(Process process, ILoggerFactory? loggerFactory)
+        public BuildHostProcess(Process process, ILoggerFactory? loggerFactory, Action<Process>? beforeKillHungBuildHostProcess)
         {
             _logger = loggerFactory?.CreateLogger($"BuildHost PID {process.Id}");
             _process = process;
+            _beforeKillHungBuildHostProcess = beforeKillHungBuildHostProcess;
 
             _process.EnableRaisingEvents = true;
             _process.Exited += Process_Exited;
@@ -539,11 +589,14 @@ internal sealed class BuildHostProcessManager : IAsyncDisposable
             {
                 try
                 {
-                    _process.WaitForExit(milliseconds: 500);
+                    _process.WaitForExit(milliseconds: 5_000);
 
                     if (!_process.HasExited)
                     {
                         LogProcessFailure();
+
+                        _beforeKillHungBuildHostProcess?.Invoke(_process);
+
                         _process.Kill();
                     }
                 }

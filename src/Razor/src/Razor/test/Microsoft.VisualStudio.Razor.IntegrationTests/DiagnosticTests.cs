@@ -4,13 +4,12 @@
 using System.Threading.Tasks;
 using Roslyn.Test.Utilities;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.VisualStudio.Razor.IntegrationTests;
 
 public class DiagnosticTests(ITestOutputHelper testOutputHelper) : AbstractRazorEditorTest(testOutputHelper)
 {
-    [IdeFact]
+    [IdeFact(Skip = "https://github.com/dotnet/roslyn/issues/85699")]
     public async Task Diagnostics_ShowErrors_Razor()
     {
         // Arrange
@@ -50,7 +49,7 @@ public class DiagnosticTests(ITestOutputHelper testOutputHelper) : AbstractRazor
             });
     }
 
-    [IdeFact]
+    [IdeFact(Skip = "https://github.com/dotnet/roslyn/issues/85699")]
     public async Task Diagnostics_ShowErrors_Html()
     {
         // Arrange
@@ -86,7 +85,7 @@ public class DiagnosticTests(ITestOutputHelper testOutputHelper) : AbstractRazor
             });
     }
 
-    [IdeFact]
+    [IdeFact(Skip = "https://github.com/dotnet/roslyn/issues/85699")]
     public async Task Diagnostics_ShowErrors_CSharp()
     {
         // Arrange
@@ -118,7 +117,7 @@ public class DiagnosticTests(ITestOutputHelper testOutputHelper) : AbstractRazor
             });
     }
 
-    [IdeFact]
+    [IdeFact(Skip = "https://github.com/dotnet/roslyn/issues/85699")]
     public async Task Diagnostics_ShowErrors_CSharp_NoDocType()
     {
         // Why this test, when we have the above test, and they seem so similar, and we also have Diagnostics_ShowErrors_CSharpAndHtml you ask? Well I'll tell you!

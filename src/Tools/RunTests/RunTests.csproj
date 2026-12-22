@@ -3,19 +3,22 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <RootNamespace>TestRunner.RunTests</RootNamespace>
     <TargetFramework>$(NetRoslyn)</TargetFramework>
+    <RollForward>Major</RollForward>
     <SignAssembly>false</SignAssembly>
     <IsShipping>false</IsShipping>
     <IsTestUtilityProject>true</IsTestUtilityProject>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Collections.Immutable" />
-    <PackageReference Include="System.Reflection.Metadata" />
-    <PackageReference Include="System.Management" />
-    <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" />
     <PackageReference Include="Mono.Options" />
-    <PackageReference Include="Newtonsoft.Json" />
     <ProjectReference Include="..\..\Compilers\Test\Core\Microsoft.CodeAnalysis.Test.Utilities.csproj" />
   </ItemGroup>
-  <Import Project="..\..\Dependencies\Contracts\Microsoft.CodeAnalysis.Contracts.projitems" />
+  <ItemGroup>
+    <InternalsVisibleTo Include="RunTests.UnitTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\TestRunnerCommon\*.cs" LinkBase="TestRunnerCommon" />
+  </ItemGroup>
 </Project>

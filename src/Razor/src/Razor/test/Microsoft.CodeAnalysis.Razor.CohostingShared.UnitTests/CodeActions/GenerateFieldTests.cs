@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Razor.Language;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.VisualStudio.Razor.LanguageClient.Cohost.CodeActions;
 
@@ -45,6 +44,48 @@ public class GenerateFieldTests(ITestOutputHelper testOutputHelper) : CohostCode
             PredefinedCodeFixProviderNames.GenerateVariable,
             codeActionIndex: FieldActionIndex,
             makeDiagnosticsRequest: true);
+    }
+
+    [Fact]
+    public async Task GenerateField_FromCodeBlock_ExistingCodeBlock_UsesEditorConfig()
+    {
+        var input = """
+            @code
+            {
+                private (int, string) M()
+                {
+                    return [||]newField;
+                }
+            }
+            """;
+
+        var expected = """
+            @code
+            {
+                private (int, string) M()
+                {
+                    return newField;
+                }
+
+                private (int,string) newField;
+            }
+            """;
+
+        await VerifyCodeActionAsync(
+            input,
+            expected,
+            PredefinedCodeFixProviderNames.GenerateVariable,
+            codeActionIndex: FieldActionIndex,
+            makeDiagnosticsRequest: true,
+            additionalFiles:
+            [
+                (".editorconfig", """
+                    root = true
+
+                    [*.razor]
+                    csharp_space_after_comma = false
+                    """)
+            ]);
     }
 
     [Fact]

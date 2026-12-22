@@ -10,7 +10,6 @@ using Microsoft.CodeAnalysis.Editor.CSharp.UnitTests.Diagnostics;
 using Microsoft.CodeAnalysis.Test.Utilities;
 using Roslyn.Test.Utilities;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.CodeAnalysis.Editor.CSharp.UnitTests.OrderModifiers;
 
@@ -33,6 +32,7 @@ public sealed class OrderModifiersCompilerErrorTests : AbstractCSharpDiagnosticP
 
     [Fact, Trait(Traits.Feature, Traits.Features.CodeActionsOrderModifiers)]
     public Task PartialBeforeRefStruct()
-        => TestMissingAsync(
-@"[||]partial ref struct S { }");
+        => TestInRegularAndScriptAsync(
+@"[|partial|] ref struct S { }",
+@"ref partial struct S { }");
 }

@@ -16,7 +16,6 @@ using Microsoft.CodeAnalysis.Editor.UnitTests.CodeActions;
 using Microsoft.CodeAnalysis.Test.Utilities;
 using Roslyn.Test.Utilities;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.CodeAnalysis.Editor.CSharp.UnitTests.SimplifyTypeNames;
 
@@ -3556,6 +3555,27 @@ new TestParameters(Options.Script));
             	{
             		int k = Preserve.Y;
             	}
+            }
+            """);
+
+    [Theory, WorkItem("https://github.com/dotnet/roslyn/issues/84553")]
+    [InlineData("class, ", "static abstract int Baz { get; }")]
+    [InlineData("", "static abstract int Baz { get; }")]
+    [InlineData("class, ", "static virtual int Baz => 0;")]
+    [InlineData("", "static virtual int Baz => 0;")]
+    public Task TestDoNotSimplifyStaticAbstractOrVirtualInterfaceMemberAccess(string classConstraint, string memberDeclaration)
+        => TestMissingInRegularAndScriptAsync(
+            $$"""
+            interface IFoo
+            {
+                int Bar { get; }
+            }
+
+            interface IFoo<TSelf> : IFoo where TSelf : {{classConstraint}}IFoo<TSelf>
+            {
+                {{memberDeclaration}}
+
+                int IFoo.Bar => [|TSelf|].Baz;
             }
             """);
 

@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Test.Utilities;
 using Microsoft.CodeAnalysis.Text;
 using Roslyn.Test.Utilities;
-using Xunit.Abstractions;
+using Xunit;
 
 namespace Microsoft.CodeAnalysis.LanguageServer.UnitTests;
 
@@ -56,6 +56,13 @@ public sealed class ExportProviderBuilderTests(ITestOutputHelper testOutputHelpe
         AssertCachedCompositionCountEquals(expectedCount: 2);
     }
 
+    [Fact, WorkItem("https://github.com/dotnet/roslyn/pull/85135")]
+    public void AspNetCoreCompatibilityAssemblyIsDeployed()
+    {
+        var assemblyPath = Path.Combine(TestPaths.GetLanguageServerDirectory(), "Microsoft.CodeAnalysis.ExternalAccess.AspNetCore.dll");
+        Assert.True(File.Exists(assemblyPath), $"Expected compatibility assembly at '{assemblyPath}'.");
+    }
+
     [Theory, WorkItem("https://github.com/microsoft/vscode-dotnettools/issues/1686")]
     // gen-delims
     [InlineData("#"),
@@ -80,11 +87,9 @@ public sealed class ExportProviderBuilderTests(ITestOutputHelper testOutputHelpe
     {
         // Test that given an unescaped code base URI (as vs-mef gives us), we can resolve the file path even if it contains reserved characters.
 
-        // Certain characters aren't valid file paths on different file systems and so can't be in the path.
-        if (ExecutionConditionUtil.IsWindows && reservedCharacter is "*" or ":" or "?")
-        {
-            return;
-        }
+        Assert.SkipWhen(
+            ExecutionConditionUtil.IsWindows && reservedCharacter is "*" or ":" or "?",
+            $"'{reservedCharacter}' isn't valid in a Windows file path.");
 
         var dllPath = GenerateDll(reservedCharacter, out var assemblyName);
 

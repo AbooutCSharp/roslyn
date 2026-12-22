@@ -10,7 +10,6 @@ using Microsoft.AspNetCore.Razor.Test.Common.Editor;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Utilities;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.VisualStudio.LanguageServer.ContainedLanguage;
 
@@ -37,7 +36,7 @@ public class DefaultLSPDocumentTest : ToolingTestBase
         textBuffer.ChangeContentType(TestInertContentType.Instance, editTag: null);
 
         // Act
-        var edit = textBuffer.CreateEdit();
+        using var edit = textBuffer.CreateEdit();
         edit.Insert(0, "New!");
         edit.Apply();
 
@@ -56,7 +55,7 @@ public class DefaultLSPDocumentTest : ToolingTestBase
         var originalSnapshot = document.CurrentSnapshot;
 
         // Act
-        var edit = textBuffer.CreateEdit();
+        using var edit = textBuffer.CreateEdit();
         edit.Insert(0, "New!");
         edit.Apply();
 

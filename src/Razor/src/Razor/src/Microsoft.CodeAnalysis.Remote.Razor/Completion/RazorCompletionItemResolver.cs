@@ -5,34 +5,23 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Razor.Threading;
 using Microsoft.CodeAnalysis.Razor.Completion;
 using Microsoft.CodeAnalysis.Razor.Tooltip;
+using Microsoft.CodeAnalysis.Remote.Razor.ProjectSystem;
 using Microsoft.CodeAnalysis.Remote.Razor.Tooltip;
 using Roslyn.Text.Adornments;
 
 namespace Microsoft.CodeAnalysis.Remote.Razor.Completion;
 
-internal class RazorCompletionItemResolver : CompletionItemResolver
+internal static class RazorCompletionItemResolver
 {
-    public override Task<VSInternalCompletionItem?> ResolveAsync(
+    public static async Task<VSInternalCompletionItem?> ResolveAsync(
+        RemoteDocumentSnapshot documentSnapshot,
         VSInternalCompletionItem completionItem,
-        VSInternalCompletionList containingCompletionList,
-        ICompletionResolveContext originalRequestContext,
         VSInternalClientCapabilities? clientCapabilities,
         IComponentAvailabilityService componentAvailabilityService,
+        RazorCompletionResolveContext razorCompletionResolveContext,
         CancellationToken cancellationToken)
-    {
-        if (originalRequestContext is not RazorCompletionResolveContext razorCompletionResolveContext)
-        {
-            // Can't recognize the original request context, bail.
-            return SpecializedTasks.Null<VSInternalCompletionItem>();
-        }
-
-        return ResolveAsync(completionItem, clientCapabilities, componentAvailabilityService, razorCompletionResolveContext, cancellationToken);
-    }
-
-    public static async Task<VSInternalCompletionItem?> ResolveAsync(VSInternalCompletionItem completionItem, VSInternalClientCapabilities? clientCapabilities, IComponentAvailabilityService componentAvailabilityService, RazorCompletionResolveContext razorCompletionResolveContext, CancellationToken cancellationToken)
     {
         var associatedRazorCompletion = razorCompletionResolveContext.CompletionItems.FirstOrDefault(completion =>
         {
@@ -113,13 +102,16 @@ internal class RazorCompletionItemResolver : CompletionItemResolver
                         break;
                     }
 
+                    var formattingContext = descriptionInfo.DescriptionInfos.Any(static info => DocCommentHelpers.TryExtractSummary(info.Documentation, out _))
+                        ? await DocCommentFormattingContext.CreateAsync(documentSnapshot, cancellationToken).ConfigureAwait(false)
+                        : null;
                     if (useDescriptionProperty)
                     {
-                        ClassifiedTagHelperTooltipFactory.TryCreateTooltip(descriptionInfo, out tagHelperClassifiedTextTooltip);
+                        ClassifiedTagHelperTooltipFactory.TryCreateTooltip(descriptionInfo, formattingContext, cancellationToken, out tagHelperClassifiedTextTooltip);
                     }
                     else
                     {
-                        MarkupTagHelperTooltipFactory.TryCreateTooltip(descriptionInfo, documentationKind, out tagHelperMarkupTooltip);
+                        MarkupTagHelperTooltipFactory.TryCreateTooltip(descriptionInfo, documentationKind, formattingContext, cancellationToken, out tagHelperMarkupTooltip);
                     }
 
                     break;
@@ -131,16 +123,19 @@ internal class RazorCompletionItemResolver : CompletionItemResolver
                         break;
                     }
 
+                    var formattingContext = descriptionInfo.DescriptionInfos.Any(static info => DocCommentHelpers.TryExtractSummary(info.Documentation, out _))
+                        ? await DocCommentFormattingContext.CreateAsync(documentSnapshot, cancellationToken).ConfigureAwait(false)
+                        : null;
                     if (useDescriptionProperty)
                     {
                         tagHelperClassifiedTextTooltip = await ClassifiedTagHelperTooltipFactory
-                            .TryCreateTooltipAsync(razorCompletionResolveContext.FilePath, descriptionInfo, componentAvailabilityService, cancellationToken)
+                            .TryCreateTooltipAsync(razorCompletionResolveContext.FilePath, descriptionInfo, componentAvailabilityService, formattingContext, cancellationToken)
                             .ConfigureAwait(false);
                     }
                     else
                     {
                         tagHelperMarkupTooltip = await MarkupTagHelperTooltipFactory
-                            .TryCreateTooltipAsync(razorCompletionResolveContext.FilePath, descriptionInfo, componentAvailabilityService, documentationKind, cancellationToken)
+                            .TryCreateTooltipAsync(razorCompletionResolveContext.FilePath, descriptionInfo, componentAvailabilityService, documentationKind, formattingContext, cancellationToken)
                             .ConfigureAwait(false);
                     }
 

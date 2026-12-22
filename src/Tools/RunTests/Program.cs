@@ -2,20 +2,16 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
-#nullable disable
-
 using System;
-using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Roslyn.Test.Utilities;
 
-namespace RunTests
+namespace TestRunner.RunTests
 {
     internal sealed partial class Program
     {
@@ -26,12 +22,15 @@ namespace RunTests
 
         internal static async Task<int> Main(string[] args)
         {
+            if (args is ["--dump-process", ..])
+                return DumpCollector.RunHelper(args);
+
             Logger.Log("RunTest command line");
             Logger.Log(string.Join(" ", args));
-            var options = Options.Parse(args);
+            var options = RunTestOptions.Parse(args, out var helpShown);
             if (options == null)
             {
-                return ExitFailure;
+                return helpShown ? ExitSuccess : ExitFailure;
             }
 
             ConsoleUtil.WriteLine($"Running '{options.DotnetFilePath} --version'..");
@@ -39,13 +38,9 @@ namespace RunTests
             ConsoleUtil.WriteLine(string.Join(Environment.NewLine, dotnetResult.OutputLines));
             ConsoleUtil.WriteLine(ConsoleColor.Red, string.Join(Environment.NewLine, dotnetResult.ErrorLines));
 
-            if (options.UseHelix)
-            {
-                var assemblyFilePaths = GetAssemblyFilePaths(options);
-                return await HelixTestRunner.RunAsync(options, assemblyFilePaths);
-            }
+            Directory.CreateDirectory(options.LogFilesDirectory);
 
-            if (options.CollectDumps)
+            if (options.CollectDumps && OperatingSystem.IsWindows())
             {
                 if (!DumpUtil.IsAdministrator())
                 {
@@ -61,21 +56,14 @@ namespace RunTests
             {
                 // Setup cancellation for ctrl-c key presses
                 using var cts = new CancellationTokenSource();
-                Console.CancelKeyPress += delegate
+                Console.CancelKeyPress += (_, e) =>
                 {
+                    e.Cancel = true;
                     cts.Cancel();
                     DisableRegistryDumpCollection();
                 };
 
-                int result;
-                if (options.Timeout is { } timeout)
-                {
-                    result = await RunCoreAsync(options, cts.Token);
-                }
-                else
-                {
-                    result = await RunAsync(options, cts.Token);
-                }
+                var result = await RunCoreAsync(options, options.Timeout, cts.Token);
 
                 CheckTotalDumpFilesSize();
                 return result;
@@ -87,23 +75,24 @@ namespace RunTests
 
             void DisableRegistryDumpCollection()
             {
-                if (options.CollectDumps && DumpUtil.IsAdministrator())
+                if (options.CollectDumps && OperatingSystem.IsWindows() && DumpUtil.IsAdministrator())
                 {
                     DumpUtil.DisableRegistryDumpCollection();
                 }
             }
         }
 
-        private static async Task<int> RunCoreAsync(Options options, CancellationToken cancellationToken)
+        private static async Task<int> RunCoreAsync(RunTestOptions options, TimeSpan timeout, CancellationToken cancellationToken)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var runTask = RunAsync(options, cts.Token);
-            var timeoutTask = Task.Delay(options.Timeout.Value, cancellationToken);
+            var runTask = RunAsync(options, cts.Token, cancellationToken);
+            var timeoutTask = Task.Delay(timeout, cancellationToken);
 
             var finishedTask = await Task.WhenAny(timeoutTask, runTask);
             if (finishedTask == timeoutTask)
             {
-                await HandleTimeout(options, cancellationToken);
+                if (!cancellationToken.IsCancellationRequested)
+                    ConsoleUtil.Error("Global test timeout exceeded; collecting owned work-item dumps before termination.");
                 cts.Cancel();
 
                 try
@@ -117,17 +106,18 @@ namespace RunTests
                     // Cancellation exceptions expected here. 
                 }
 
+                WriteLogFile(options);
                 return ExitFailure;
             }
 
             return await runTask;
         }
 
-        private static async Task<int> RunAsync(Options options, CancellationToken cancellationToken)
+        private static async Task<int> RunAsync(RunTestOptions options, CancellationToken cancellationToken, CancellationToken userCancellationToken)
         {
-            var assemblyFilePaths = GetAssemblyFilePaths(options);
+            var assemblyFilePaths = AssemblyDiscovery.GetAssemblyFilePaths(options);
 
-            var testExecutor = new ProcessTestExecutor();
+            var testExecutor = new ProcessTestExecutor(userCancellationToken);
             var testRunner = new TestRunner(options, testExecutor);
             var start = DateTime.Now;
             if (assemblyFilePaths.Length == 0)
@@ -137,8 +127,6 @@ namespace RunTests
                 return ExitFailure;
             }
 
-            ConsoleUtil.WriteLine($"Proc dump location: {options.ProcDumpFilePath}");
-
             var result = await testRunner.RunAllAsync(assemblyFilePaths, cancellationToken).ConfigureAwait(true);
             var elapsed = DateTime.Now - start;
 
@@ -146,7 +134,6 @@ namespace RunTests
 
             LogProcessResultDetails(result.ProcessResults);
             WriteLogFile(options);
-            DisplayResults(options.Display, result.TestResults);
 
             if (!result.Succeeded)
             {
@@ -167,7 +154,7 @@ namespace RunTests
                 var startInfo = process.StartInfo;
                 Logger.Log($"### Begin {process.Id}");
                 Logger.Log($"### {startInfo.FileName} {startInfo.Arguments}");
-                Logger.Log($"### Exit code {process.ExitCode}");
+                Logger.Log($"### Exit code {processResult.ExitCode}");
                 Logger.Log("### Standard Output");
                 foreach (var line in processResult.OutputLines)
                 {
@@ -184,7 +171,7 @@ namespace RunTests
             Logger.Log("End logging executed process details");
         }
 
-        private static void WriteLogFile(Options options)
+        private static void WriteLogFile(RunTestOptions options)
         {
             var logFilePath = Path.Combine(options.LogFilesDirectory, "runtests.log");
             try
@@ -202,196 +189,6 @@ namespace RunTests
             }
 
             Logger.Clear();
-        }
-
-        /// <summary>
-        /// Invoked when a timeout occurs and we need to dump all of the test processes and shut down 
-        /// the runnner.
-        /// </summary>
-        private static async Task HandleTimeout(Options options, CancellationToken cancellationToken)
-        {
-            ConsoleUtil.Error("Test timeout exceeded, dumping remaining processes");
-
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                var screenshotPath = Path.Combine(options.LogFilesDirectory, $"timeout.png");
-                ConsoleUtil.WriteLine($"Taking screenshot on timeout at {screenshotPath}");
-                var output = await ProcessRunner.CreateProcess("Powershell.exe", $"-command \"& {{ . .\\eng\\build-utils-win.ps1; Capture-Screenshot {screenshotPath} }}\"", displayWindow: false, cancellationToken: cancellationToken).Result;
-                ConsoleUtil.WriteLine(string.Join(Environment.NewLine, output.OutputLines));
-                ConsoleUtil.WriteLine(string.Join(Environment.NewLine, output.ErrorLines));
-            }
-
-            var dumpDir = options.LogFilesDirectory;
-            Directory.CreateDirectory(dumpDir);
-
-            if (options.CollectDumps)
-            {
-                var counter = 0;
-                foreach (var proc in ProcessUtil.GetTestHostProcesses().OrderBy(x => x.ProcessName))
-                {
-                    var name = proc.ProcessName;
-
-                    var dumpFilePath = Path.Combine(dumpDir, $"{name}-{counter}.dmp");
-                    ConsoleUtil.Write($"Dumping {name} {proc.Id} to {dumpFilePath} ... ");
-
-                    if (DumpCollector.TryDumpProcess(proc, dumpFilePath))
-                    {
-                        ConsoleUtil.WriteLine($"succeeded ({new FileInfo(dumpFilePath).Length} bytes)");
-                    }
-                    else
-                    {
-                        ConsoleUtil.WriteLine("FAILED");
-                    }
-
-                    counter++;
-                }
-            }
-
-            WriteLogFile(options);
-        }
-
-        private static ImmutableArray<AssemblyInfo> GetAssemblyFilePaths(Options options)
-        {
-            var list = new List<AssemblyInfo>();
-            var binDirectory = Path.Combine(options.ArtifactsDirectory, "bin");
-            foreach (var project in Directory.EnumerateDirectories(binDirectory, "*", SearchOption.TopDirectoryOnly))
-            {
-                var name = Path.GetFileName(project);
-                if (!shouldInclude(name, options) || shouldExclude(name, options))
-                {
-                    Console.WriteLine($"Skipping {name} because it is not included or is excluded");
-                    continue;
-                }
-
-                var fileName = $"{name}.dll";
-
-                var configDirectory = Path.Combine(project, options.Configuration);
-                if (!Directory.Exists(configDirectory))
-                {
-                    Console.WriteLine($"Skipping {name} because {options.Configuration} does not exist");
-                    continue;
-                }
-
-                foreach (var targetFrameworkDirectory in Directory.EnumerateDirectories(configDirectory))
-                {
-                    var tfm = Path.GetFileName(targetFrameworkDirectory);
-                    if (!IsMatch(options.TestRuntime, tfm))
-                    {
-                        Console.WriteLine($"Skipping {name} {tfm} does not match the target framework");
-                        continue;
-                    }
-
-                    var filePath = Path.Combine(targetFrameworkDirectory, fileName);
-                    if (File.Exists(filePath))
-                    {
-                        list.Add(new AssemblyInfo(filePath));
-                    }
-                    else if (Directory.GetFiles(targetFrameworkDirectory, searchPattern: "*.UnitTests.dll") is { Length: > 0 } matches)
-                    {
-                        // If the unit test assembly name doesn't match the project folder name, but still matches our "unit test" name pattern, we want to run it.
-                        // If more than one such assembly is present in a project output folder, we assume something is wrong with the build configuration.
-                        // For example, one unit test project might be referencing another unit test project.
-                        if (matches.Length > 1)
-                        {
-                            var message = $"Multiple unit test assemblies found in '{targetFrameworkDirectory}'. Please adjust the build to prevent this. Matches:{Environment.NewLine}{string.Join(Environment.NewLine, matches)}";
-                            throw new Exception(message);
-                        }
-
-                        Console.WriteLine($"Found unit test assembly '{matches[0]}' in '{targetFrameworkDirectory}'");
-                        list.Add(new AssemblyInfo(matches[0]));
-                    }
-                    else
-                    {
-                        Console.WriteLine($"{targetFrameworkDirectory} does not contain unit tests");
-                    }
-                }
-            }
-
-            if (list.Count == 0)
-            {
-                throw new InvalidOperationException($"Did not find any test assemblies");
-            }
-
-            list.Sort();
-            return list.ToImmutableArray();
-
-            static bool shouldInclude(string name, Options options)
-            {
-                foreach (var pattern in options.IncludeFilter)
-                {
-                    if (Regex.IsMatch(name, pattern.Trim('\'', '"')))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-
-            static bool shouldExclude(string name, Options options)
-            {
-                foreach (var pattern in options.ExcludeFilter)
-                {
-                    if (Regex.IsMatch(name, pattern.Trim('\'', '"')))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-
-            static bool IsMatch(TestRuntime testRuntime, string dirName) =>
-                testRuntime switch
-                {
-                    TestRuntime.Both => IsCompatibleWithCurrentPlatform(dirName),
-                    TestRuntime.Core => Regex.IsMatch(dirName, @"^net\d+\.") && IsCompatibleWithCurrentPlatform(dirName),
-                    TestRuntime.Framework => dirName is "net472",
-                    _ => throw new InvalidOperationException($"Unexpected {nameof(TestRuntime)} value: {testRuntime}"),
-                };
-
-            static bool IsCompatibleWithCurrentPlatform(string tfmDirName)
-            {
-                if (tfmDirName.EndsWith("-windows", StringComparison.Ordinal))
-                {
-                    return RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
-                }
-
-                if (tfmDirName.EndsWith("-macos", StringComparison.Ordinal))
-                {
-                    return RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
-                }
-
-                return true;
-            }
-        }
-
-        private static void DisplayResults(Display display, ImmutableArray<TestResult> testResults)
-        {
-            foreach (var cur in testResults)
-            {
-                var open = false;
-                switch (display)
-                {
-                    case Display.All:
-                        open = true;
-                        break;
-                    case Display.None:
-                        open = false;
-                        break;
-                    case Display.Succeeded:
-                        open = cur.Succeeded;
-                        break;
-                    case Display.Failed:
-                        open = !cur.Succeeded;
-                        break;
-                }
-
-                if (open)
-                {
-                    ProcessRunner.OpenFile(cur.ResultsDisplayFilePath);
-                }
-            }
         }
 
         /// <summary>

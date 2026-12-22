@@ -16,7 +16,6 @@ using Microsoft.CodeAnalysis.Editor.UnitTests.CodeActions;
 using Microsoft.CodeAnalysis.Test.Utilities;
 using Roslyn.Test.Utilities;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.CodeAnalysis.Editor.CSharp.UnitTests.InlineDeclaration;
 
@@ -1130,6 +1129,82 @@ public sealed partial class CSharpInlineDeclarationTests(ITestOutputHelper logge
                 void Baz(out string s) { }
 
                 void Bar(Action a) { }
+            }
+            """);
+
+    [Fact, WorkItem("https://github.com/dotnet/roslyn/issues/85774")]
+    public Task TestMissingIfCapturedInBlockBodiedLocalFunctionAndUsedAfterwards()
+        => TestMissingInRegularAndScriptAsync(
+            """
+            class C
+            {
+                static void M(int input, out int output) => output = input * 2;
+
+                static int Test()
+                {
+                    [|int|] output;
+
+                    void Apply(int input)
+                    {
+                        M(input, out output);
+                    }
+
+                    Apply(5);
+
+                    return output;
+                }
+            }
+            """);
+
+    [Fact, WorkItem("https://github.com/dotnet/roslyn/issues/85774")]
+    public Task TestNotMissingIfCapturedInExpressionBodiedLocalFunctionAndNotUsedAfterwards()
+        => TestInRegularAndScriptAsync(
+            """
+            class C
+            {
+                static void M(int input, out int output) => output = input * 2;
+
+                static void Test()
+                {
+                    [|int|] output;
+                    void Apply(int input) => M(input, out output);
+
+                    Apply(5);
+                }
+            }
+            """,
+            """
+            class C
+            {
+                static void M(int input, out int output) => output = input * 2;
+
+                static void Test()
+                {
+                    void Apply(int input) => M(input, out int output);
+
+                    Apply(5);
+                }
+            }
+            """);
+
+    [Fact, WorkItem("https://github.com/dotnet/roslyn/issues/85774")]
+    public Task TestMissingIfCapturedInExpressionBodiedLocalFunctionAndUsedAfterwards()
+        => TestMissingInRegularAndScriptAsync(
+            """
+            class C
+            {
+                static void M(int input, out int output) => output = input * 2;
+
+                static int Test()
+                {
+                    [|int|] output;
+
+                    void Apply(int input) => M(input, out output);
+
+                    Apply(5);
+
+                    return output;
+                }
             }
             """);
 

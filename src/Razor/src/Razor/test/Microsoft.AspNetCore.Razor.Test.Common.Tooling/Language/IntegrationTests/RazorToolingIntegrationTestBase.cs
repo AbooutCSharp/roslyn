@@ -18,7 +18,6 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Razor;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
-using Xunit.Abstractions;
 using Xunit.Sdk;
 using Diagnostic = Microsoft.CodeAnalysis.Diagnostic;
 
@@ -117,6 +116,9 @@ public class RazorToolingIntegrationTestBase : ToolingTestBase
                 {
                     builder.NewLine = LineEnding;
                 }
+
+                // Tests assert against split output, so they opt in like the source generator does.
+                builder.EnableMarkupSplit = true;
             });
 
             b.Features.Add(new TestImportProjectFeature(ImportItems.ToImmutable()));

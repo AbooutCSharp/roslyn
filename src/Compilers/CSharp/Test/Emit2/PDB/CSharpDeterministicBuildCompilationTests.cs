@@ -8,6 +8,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.IO;
 using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -48,6 +49,45 @@ namespace Microsoft.CodeAnalysis.CSharp.UnitTests.PDB
 
             var firstSyntaxTree = (CSharpSyntaxTree)compilation.SyntaxTrees.FirstOrDefault();
             pdbOptions.VerifyPdbOption("define", firstSyntaxTree.Options.PreprocessorSymbolNames, isDefault: v => v.IsEmpty(), toString: v => string.Join(",", v));
+        }
+
+        [Theory]
+        [InlineData(MemorySafetyRulesVersion.Version1, false, null)]
+        [InlineData(MemorySafetyRulesVersion.Version2, false, "2")]
+        [InlineData(MemorySafetyRulesVersion.Version1, true, "2")]
+        public void PortablePdb_MemorySafetyRulesVersion(MemorySafetyRulesVersion optionVersion, bool useFeatureFlag, string expectedVersion)
+        {
+            var parseOptions = TestOptions.RegularPreview;
+            if (useFeatureFlag)
+            {
+                parseOptions = parseOptions.WithFeature(Feature.UpdatedMemorySafetyRules);
+            }
+
+            var compilation = CreateCompilation(
+                "public class C { }",
+                parseOptions: parseOptions,
+                options: TestOptions.DebugDll.WithMemorySafetyRulesVersion(optionVersion));
+
+            using var pdbStream = new MemoryStream();
+            var peImage = compilation.EmitToArray(new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb), pdbStream: pdbStream);
+
+            using var metadata = ModuleMetadata.CreateFromImage(peImage);
+            var hasAttribute = metadata.Module.HasMemorySafetyRulesAttribute(EntityHandle.ModuleDefinition, out var attributeVersion, out _);
+            Assert.Equal(expectedVersion is not null, hasAttribute);
+            if (hasAttribute)
+            {
+                Assert.Equal(2, attributeVersion);
+            }
+
+            pdbStream.Position = 0;
+            using var provider = MetadataReaderProvider.FromPortablePdbStream(pdbStream);
+            var pdbReader = provider.GetMetadataReader();
+            var options = DeterministicBuildCompilationTestHelpers.ParseCompilationOptions(
+                DeterministicBuildCompilationTestHelpers.GetSingleBlob(PortableCustomDebugInfoKinds.CompilationOptions, pdbReader));
+
+            Assert.Equal(
+                expectedVersion,
+                options.TryGetValue(CompilationOptionNames.MemorySafetyRulesVersion, out var actualVersion) ? actualVersion : null);
         }
 
         private static void TestDeterministicCompilationCSharp(
@@ -282,11 +322,11 @@ public struct StructWithValue
 
         private static IEnumerable<object[]> GetTestParameters()
         {
-            foreach (var compilationOptions in GetCompilationOptions())
+            foreach (var parseOptions in GetCSharpParseOptions())
             {
-                foreach (var emitOptions in DeterministicBuildCompilationTestHelpers.GetEmitOptions())
+                foreach (var compilationOptions in GetCompilationOptions(parseOptions))
                 {
-                    foreach (var parseOptions in GetCSharpParseOptions())
+                    foreach (var emitOptions in DeterministicBuildCompilationTestHelpers.GetEmitOptions())
                     {
                         yield return new object[] { compilationOptions, emitOptions, parseOptions };
                     }
@@ -294,7 +334,7 @@ public struct StructWithValue
             }
         }
 
-        private static IEnumerable<CSharpCompilationOptions> GetCompilationOptions()
+        private static IEnumerable<CSharpCompilationOptions> GetCompilationOptions(CSharpParseOptions parseOptions)
         {
             // Provide non default options for to test that they are being serialized
             // to the pdb correctly. It needs to produce a compilation to be emitted, but otherwise
@@ -335,7 +375,8 @@ public struct StructWithValue
                 referencesSupersedeLowerVersions: false,
                 publicSign: false,
                 topLevelBinderFlags: BinderFlags.None,
-                nullableContextOptions: NullableContextOptions.Enable);
+                nullableContextOptions: NullableContextOptions.Enable,
+                memorySafetyRulesVersion: parseOptions.LanguageVersion >= MessageID.IDS_FeatureUnsafeEvolution.RequiredVersion() ? MemorySafetyRulesVersion.Version2 : MemorySafetyRulesVersion.Version1);
 
             yield return defaultOptions;
             yield return defaultOptions.WithNullableContextOptions(NullableContextOptions.Disable);

@@ -1,7 +1,8 @@
 ## Fork 同步记录 · 2026-12-22
 
 - 同步前的 Fork 提交为 [`e5de3cdf9fab32c28947f4627c75ad0944ebb963`](https://github.com/dotnet/roslyn/commit/e5de3cdf9fab32c28947f4627c75ad0944ebb963)。
-- 当前基于版本标签 Visual-Studio-2026-Version-18.11.4，对应提交为 [`fcacacf82e2055472a6ec4060a4be88ebc0e1acf`](https://github.com/dotnet/roslyn/commit/fcacacf82e2055472a6ec4060a4be88ebc0e1acf)。
+- 回溯版本采用版本标签 Visual-Studio-2026-Version-18.11.4，对应提交为 [`fcacacf82e2055472a6ec4060a4be88ebc0e1acf`](https://github.com/dotnet/roslyn/commit/fcacacf82e2055472a6ec4060a4be88ebc0e1acf)。
+- 当前代码已同步至 dotnet/roslyn 的 main 分支提交 [`643def479a8ddc4eba93dcff1edecaaca5edc90f`](https://github.com/dotnet/roslyn/commit/643def479a8ddc4eba93dcff1edecaaca5edc90f)。除本段记录外，文件内容与该提交一致。
 
 ----
 

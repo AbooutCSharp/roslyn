@@ -19,16 +19,22 @@ Authoritative formatting lives in `.editorconfig`; path-scoped rules live in `.g
 ## Code Style
 
 From `.editorconfig`:
-- Indentation: 4 spaces for `*.cs`/`*.vb`; 2 spaces for project/XML/JSON/PS1/SH files. Never tabs.
+- Indentation: 4 spaces for `*.cs`/`*.vb`; 2 spaces for project/XML/JSON/PS1/SH files. No tabs outside intentional formatting-test literals.
 - `*.cs`/`*.vb`: `insert_final_newline = true`, `charset = utf-8-bom`.
+- **Preserve BOM state on edit.** Keep an existing UTF-8 BOM (including on `*.csproj`/`*.vbproj`, which have no editorconfig `charset`), and don't add one to the ~300 existing `*.cs`/`*.vb` files that lack it. CI's `eng/validate-code-formatting.ps1` only runs `dotnet format whitespace` on the compiler `Generated` folders, so BOM loss elsewhere is not caught automatically.
 - **Blank lines must contain no whitespace** (no spaces/tabs) — this is a hard lint failure.
 - **No trailing whitespace.**
+- Intentional whitespace in formatting-test literals is an exception to these whitespace rules; see the [Razor formatting-test rules](../instructions/Razor.instructions.md#formatting-tests).
 - File-scoped namespaces and `var`/expression-body preferences are enforced via editorconfig analyzers — follow the file you are editing.
 
 Running the formatter:
-- `dotnet format whitespace --folder . --include <path>` (the `--folder .`/`--include` form avoids a slow design-time build).
+- `dotnet format whitespace --folder . --include <path>` (the `--folder .`/`--include` form avoids a slow design-time build). Folder mode does not queue a restore, so `--no-restore` is not applicable and cannot be combined with `--folder`.
 
 ## Patterns in Active Use
+
+### Contract explanations
+
+- Put explanations for `Contract.ThrowIfNull` invariants in its string message argument rather than a preceding comment, so the explanation is included in the exception.
 
 ### Immutability (all layers)
 ```csharp
@@ -47,9 +53,15 @@ var symbolInfo = semanticModel.GetSymbolInfo(expression, cancellationToken);
 - Judge change size by cognitive load and validation boundaries, not an arbitrary line count; generated and mechanical updates may be large while still representing one focused change.
 - A change is complete only after applicable formatting, analyzers, affected builds, targeted tests, generated/resource/API updates, final diff review, and documentation freshness work are complete. The canonical ordered checklist is the **Definition of Done** in `.github/copilot-instructions.md`.
 
+### CodeAnalysis testing-library dependencies
+
+- Compatible internal repository build and test projects reference the testing-library projects under `src/RoslynSdk/Microsoft.CodeAnalysis.Testing` so source changes are exercised directly.
+- The testing-library projects do not copy NuGet runtime dependencies into their .NET Framework output directories. Final test projects resolve and copy the unified dependency graph.
+- Roslyn SDK samples and Visual Studio SDK project templates retain NuGet package references because they model standalone consumers outside the repository source graph.
+
 ## Patterns Explicitly Avoided
 
-- **No `TODO` or `TODO2` comments** — CI correctness leg flags `TODO`. Track follow-up work as a GitHub issue and link it in code (e.g. `// https://github.com/dotnet/roslyn/issues/NNNN`). Existing `TODO2` markers are a frozen baseline from when enforcement started, not a pattern to follow.
+- **No `TODO` or `TODO2` comments** — track follow-up work as a GitHub issue and link it in code (e.g. `// https://github.com/dotnet/roslyn/issues/NNNN`). The CI correctness leg runs `eng/todo-check.ps1`, which rejects `TODO2` in checked-in files, subject to its exclusions.
 - **No `PROTOTYPE` comments in PRs targeting `main`** — CI enforces removal (they are allowed only on feature branches).
 - **Do not hand-edit generated code** (`Syntax.xml`/`BoundNodes.xml`-derived `.cs`, `eng/common`, `*.xlf` content beyond the regen tool).
 - **Do not break layering** — lower layers (Compilers) must not reference higher layers (Workspaces/Features/IDE). See `docs/Layering.md`.

@@ -1,18 +1,13 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-#if DEBUG
-using System;
-#endif
 using System.Collections.Immutable;
 using Microsoft.AspNetCore.Razor.Language;
 using Microsoft.AspNetCore.Razor.Test.Common;
-using Microsoft.CodeAnalysis.Razor.Telemetry;
 using Microsoft.CodeAnalysis.Remote.Razor.DocumentMapping;
 using Microsoft.CodeAnalysis.Remote.Razor.ProjectSystem;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.CodeAnalysis.Razor;
 
@@ -20,7 +15,7 @@ public class RazorDocumentMappingServiceTest(ITestOutputHelper testOutput) : Too
 {
     private IDocumentMappingService CreateMappingService()
     {
-        var snapshotManager = new RemoteSnapshotManager(NoOpTelemetryReporter.Instance);
+        var snapshotManager = new RemoteSnapshotManager();
         return new DocumentMappingService(snapshotManager, LoggerFactory);
     }
 
@@ -529,6 +524,53 @@ public class RazorDocumentMappingServiceTest(ITestOutputHelper testOutput) : Too
     }
 
     [Fact]
+    public void TryMapToCSharpDocumentLinePosition_SelectsImplementationOrDeclaration()
+    {
+        var service = CreateMappingService();
+        var codeDocument = CreateCodeDocumentWithCSharpProjection(
+            razorSource: "foo",
+            projectedCSharpSource: "\nfoo",
+            sourceMappings: [new SourceMapping(new SourceSpan(0, 3), new SourceSpan(1, 3))]);
+        var declDocument = TestRazorCSharpDocument.Create(
+            codeDocument,
+            "\n\nfoo",
+            [new SourceMapping(new SourceSpan(0, 3), new SourceSpan(2, 3))]);
+        codeDocument = codeDocument.WithDeclCSharpDocument(declDocument);
+
+        Assert.True(service.TryMapToCSharpDocumentLinePosition(codeDocument, 0, out var position, out var index, out var inDeclDocument));
+        Assert.Equal(new LinePosition(1, 0), position);
+        Assert.Equal(1, index);
+        Assert.False(inDeclDocument);
+
+        var implDocument = TestRazorCSharpDocument.Create(codeDocument, "\nfoo", sourceMappings: []);
+        codeDocument = codeDocument.WithImplCSharpDocument(implDocument);
+
+        Assert.True(service.TryMapToCSharpDocumentLinePosition(codeDocument, 0, out position, out index, out inDeclDocument));
+        Assert.Equal(new LinePosition(2, 0), position);
+        Assert.Equal(2, index);
+        Assert.True(inDeclDocument);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryMapToCSharpDocumentLinePosition_UnmappedPosition_PreservesFailureOutputs(bool hasDeclarationDocument)
+    {
+        var service = CreateMappingService();
+        var codeDocument = CreateCodeDocumentWithCSharpProjection("foo", "\nfoo", []);
+        if (hasDeclarationDocument)
+        {
+            codeDocument = codeDocument.WithDeclCSharpDocument(
+                TestRazorCSharpDocument.Create(codeDocument, "\n\nfoo", sourceMappings: []));
+        }
+
+        Assert.False(service.TryMapToCSharpDocumentLinePosition(codeDocument, 1, out var position, out var index, out var inDeclDocument));
+        Assert.Equal(default, position);
+        Assert.Equal(default, index);
+        Assert.True(inDeclDocument);
+    }
+
+    [Fact]
     public void TryMapToHostDocumentPosition_NotMatchingAnyMapping()
     {
         // Arrange
@@ -793,7 +835,7 @@ public class RazorDocumentMappingServiceTest(ITestOutputHelper testOutput) : Too
 
         // Act/Assert
 #if DEBUG
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<Xunit.Sdk.TraceAssertException>(() =>
         {
             _ = TestRazorCSharpDocument.Create(
                 codeDocument,
@@ -806,7 +848,7 @@ public class RazorDocumentMappingServiceTest(ITestOutputHelper testOutput) : Too
                 projectedCSharpSource,
                 sourceMappings);
 
-        Assert.NotEqual(doc.SourceMappingsSortedByOriginal, sourceMappings);
+        Assert.NotStrictEqual(doc.SourceMappingsSortedByOriginal, sourceMappings);
 #endif
     }
 

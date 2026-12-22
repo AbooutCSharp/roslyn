@@ -35,24 +35,30 @@ jobs:
       inputs:
         artifact: ${{ parameters.testArtifactName }}
         path: '$(Build.SourcesDirectory)'
-    
+
     - task: ShellScript@2
-      displayName: Rehydrate RunTests
+      displayName: Rehydrate RunHelix
       inputs:
-        scriptPath: ./artifacts/bin/RunTests/${{ parameters.configuration }}/net10.0/rehydrate.sh
+        scriptPath: ./artifacts/bin/RunHelix/${{ parameters.configuration }}/net10.0/rehydrate.sh
       env:
         HELIX_CORRELATION_PAYLOAD: '$(Build.SourcesDirectory)/.duplicate'
 
-    - task: ShellScript@2
+    - template: install-dotnet.yml
+
+    - task: Bash@3
+      displayName: Submit Unit Tests to Helix
       inputs:
-        scriptPath: ./eng/build.sh        
-        ${{ if ne(variables['System.TeamProject'], 'public') }}:
-          args: --ci --helix --configuration ${{ parameters.configuration }} --helixQueueName ${{ parameters.helixQueueName }} --helixApiAccessToken ${{ parameters.helixApiAccessToken }} ${{ parameters.testArguments }}        
-        ${{ else }}:
-          args: --ci --helix --configuration ${{ parameters.configuration }} --helixQueueName ${{ parameters.helixQueueName }} ${{ parameters.testArguments }}
-      displayName: Test
+        targetType: inline
+        script: |
+          set -e
+          helix_args=()
+          if [[ -n "$HELIX_API_ACCESS_TOKEN" ]]; then
+            helix_args+=(--helixApiAccessToken "$HELIX_API_ACCESS_TOKEN")
+          fi
+          dotnet exec "$(Build.SourcesDirectory)/artifacts/bin/RunHelix/${{ parameters.configuration }}/net10.0/RunHelix.dll" --ci --testConfiguration ${{ parameters.configuration }} --helixQueueName ${{ parameters.helixQueueName }} "${helix_args[@]}" ${{ parameters.testArguments }}
       env:
         SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+        HELIX_API_ACCESS_TOKEN: ${{ parameters.helixApiAccessToken }}
 
     - template: publish-logs.yml
       parameters:

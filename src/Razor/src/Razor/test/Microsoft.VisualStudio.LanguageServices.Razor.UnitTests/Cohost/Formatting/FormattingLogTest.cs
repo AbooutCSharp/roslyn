@@ -9,13 +9,11 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Razor;
 using Microsoft.AspNetCore.Razor.Language;
 using Microsoft.AspNetCore.Razor.Test.Common;
-using Microsoft.CodeAnalysis.CSharp.Formatting;
 using Microsoft.CodeAnalysis.Razor.Formatting;
 using Microsoft.CodeAnalysis.Razor.Protocol;
 using Microsoft.CodeAnalysis.Remote.Razor.Formatting;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Microsoft.VisualStudio.Razor.LanguageClient.Cohost.Formatting;
 
@@ -91,10 +89,7 @@ public partial class FormattingLogTest(ITestOutputHelper testOutput) : DocumentF
         var document = CreateProjectAndRazorDocument(contents, fileKind: GetFileKind(testName));
         var sourceText = await document.GetTextAsync();
 
-        var options = new RazorFormattingOptions() with
-        {
-            CSharpSyntaxFormattingOptions = CSharpSyntaxFormattingOptions.Default
-        };
+        var options = new RazorFormattingOptions();
         if (GetResource(testName, "Options.json") is { } optionsFile)
         {
             options = DeserializeFormattingOptions(optionsFile);
@@ -117,7 +112,7 @@ public partial class FormattingLogTest(ITestOutputHelper testOutput) : DocumentF
         var formattingService = (RazorFormattingService)OOPExportProvider.GetExportedValue<IRazorFormattingService>();
         formattingService.GetTestAccessor().SetFormattingLoggerFactory(new TestFormattingLoggerFactory(TestOutputHelper));
 
-        var edits = await GetFormattingEditsAsync(document, htmlEdits, span, options.CodeBlockBraceOnNextLine, options.AttributeIndentStyle, options.InsertSpaces, options.TabSize, options.CSharpSyntaxFormattingOptions);
+        var edits = await GetFormattingEditsAsync(document, htmlEdits, span, options.CodeBlockBraceOnNextLine, options.AttributeIndentStyle, options.InsertSpaces, options.TabSize, options.CSharpSyntaxFormattingOptions, options.IgnoreIndentationInScriptOrStyleBlocksWithComplexRazor);
 
         // If we have a FinalFormattedDocument from the user, then we want this test to fail until the bug is fixed, and the output changes
         if (edits is not null && GetResource(testName, "FinalFormattedDocument.txt") is { } finalFormattedDocumentFile)

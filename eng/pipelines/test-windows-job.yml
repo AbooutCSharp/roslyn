@@ -32,11 +32,13 @@ jobs:
         path: '$(Build.SourcesDirectory)'
 
     - task: BatchScript@1
-      displayName: Rehydrate RunTests
+      displayName: Rehydrate RunHelix
       inputs:
-        filename: ./artifacts/bin/RunTests/${{ parameters.configuration }}/net10.0/rehydrate.cmd
+        filename: ./artifacts/bin/RunHelix/${{ parameters.configuration }}/net10.0/rehydrate.cmd
       env:
         HELIX_CORRELATION_PAYLOAD: '$(Build.SourcesDirectory)\.duplicate'
+
+    - template: install-dotnet.yml
 
     # Attempt every submission even if an earlier one fails, then fail the aggregate job below.
     - ${{ each testRun in parameters.testRuns }}:
@@ -44,15 +46,18 @@ jobs:
         displayName: Submit ${{ testRun.displayName }}
         continueOnError: true
         inputs:
-          filePath: eng/build.ps1
-          ${{ if ne(variables['System.TeamProject'], 'public') }}:
-            arguments: -ci -helix -configuration ${{ parameters.configuration }} -helixQueueName ${{ testRun.helixQueueName }} -helixApiAccessToken ${{ parameters.helixApiAccessToken }} ${{ testRun.testArguments }} -collectDumps
-          ${{ else }}:
-            arguments: -ci -helix -configuration ${{ parameters.configuration }} -helixQueueName ${{ testRun.helixQueueName }} ${{ testRun.testArguments }} -collectDumps
+          targetType: inline
+          script: |
+            $helixArguments = @()
+            if ($env:HELIX_API_ACCESS_TOKEN) {
+              $helixArguments += @('--helixApiAccessToken', $env:HELIX_API_ACCESS_TOKEN)
+            }
+            & dotnet exec "$(Build.SourcesDirectory)/artifacts/bin/RunHelix/${{ parameters.configuration }}/net10.0/RunHelix.dll" --ci --testConfiguration ${{ parameters.configuration }} --helixQueueName ${{ testRun.helixQueueName }} @helixArguments ${{ testRun.testArguments }}
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          HELIX_API_ACCESS_TOKEN: ${{ parameters.helixApiAccessToken }}
 
-      # RunTests uses the same output paths for every Helix submission. Move each submission's
+      # RunHelix uses the same output paths for every Helix submission. Move each submission's
       # outputs aside so the next sequential submission cannot overwrite or mix its diagnostics.
       - task: PowerShell@2
         displayName: Preserve ${{ testRun.displayName }} submission logs

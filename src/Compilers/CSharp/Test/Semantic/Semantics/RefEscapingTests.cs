@@ -11743,6 +11743,1702 @@ public struct Vec4
                 );
         }
 
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_EmbeddedStatement_RefAssignment(
+            [CombinatorialValues(
+                "if (condition) BODY",
+                "if (condition) { } else BODY",
+                "if (condition) { } else if (condition) BODY",
+                "while (condition) BODY",
+                "do BODY while (condition);",
+                "for (; condition;) BODY",
+                "foreach (var item in new int[1]) BODY",
+                "using (s) BODY",
+                "lock (new object()) BODY",
+                "fixed (int* p = new int[1]) BODY")] string statement,
+            bool readOnly,
+            bool useBlock)
+        {
+            var body = useBlock ? "{ c = ref s.Self; }" : "c = ref s.Self;";
+            var unsafeRegion = statement.StartsWith("fixed", StringComparison.Ordinal);
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S : IDisposable
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    public void Dispose() { }
+                }
+
+                class C
+                {
+                    static {{(unsafeRegion ? "unsafe " : "")}}void M(bool condition)
+                    {
+                        foreach (ref {{(readOnly ? "readonly " : "")}}var s in new Span<S>(new S[1]))
+                        {
+                            ref var c = ref s.Self;
+                            {{statement.Replace("BODY", body)}}
+                            c = ref s.Self;
+                        }
+                    }
+                }
+                """;
+            var comp = CreateCompilation(source, options: TestOptions.UnsafeDebugDll, targetFramework: TargetFramework.Net70);
+            if (readOnly)
+            {
+                comp.VerifyDiagnostics(
+                    // error CS8374: Cannot ref-assign 's.Self' to 'c' because 's.Self' has a narrower escape scope than 'c'.
+                    // c = ref s.Self;
+                    Diagnostic(unsafeRegion ? ErrorCode.WRN_RefAssignNarrower : ErrorCode.ERR_RefAssignNarrower, "c = ref s.Self")
+                        .WithArguments("c", "s.Self")
+                        .WithLocation(17, 13 + statement.IndexOf("BODY", StringComparison.Ordinal) + (useBlock ? 2 : 0)));
+            }
+            else
+            {
+                comp.VerifyEmitDiagnostics();
+            }
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_EmbeddedStatement_HeaderScope(
+            [CombinatorialValues(
+                "while (Capture(ref s.Self, out var r)) BODY",
+                "for (; Capture(ref s.Self, out var r);) BODY",
+                "using (GetDisposable(ref s.Self, out var r)) BODY",
+                "fixed (int* p = GetArray(ref s.Self, out var r)) BODY")] string statement,
+            bool useBlock)
+        {
+            var body = useBlock ? "{ r.Value = ref s.Self; }" : "r.Value = ref s.Self;";
+            var unsafeRegion = statement.StartsWith("fixed", StringComparison.Ordinal);
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S : IDisposable
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    public void Dispose() { }
+                }
+
+                ref struct R
+                {
+                    public ref S Value;
+                }
+
+                class C
+                {
+                    static {{(unsafeRegion ? "unsafe " : "")}}void M(in S s)
+                    {
+                        {{statement.Replace("BODY", body)}}
+                    }
+
+                    static bool Capture(ref S value, out R result)
+                    {
+                        result = new R { Value = ref value };
+                        return true;
+                    }
+
+                    static S GetDisposable(ref S value, out R result)
+                    {
+                        Capture(ref value, out result);
+                        return default;
+                    }
+
+                    static int[] GetArray(ref S value, out R result)
+                    {
+                        Capture(ref value, out result);
+                        return new int[1];
+                    }
+                }
+                """;
+            CreateCompilation(source, options: TestOptions.UnsafeDebugDll, targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // error CS8374: Cannot ref-assign 's.Self' to 'Value' because 's.Self' has a narrower escape scope than 'Value'.
+                // r.Value = ref s.Self;
+                Diagnostic(unsafeRegion ? ErrorCode.WRN_RefAssignNarrower : ErrorCode.ERR_RefAssignNarrower, "r.Value = ref s.Self")
+                    .WithArguments("Value", "s.Self")
+                    .WithLocation(19, 9 + statement.IndexOf("BODY", StringComparison.Ordinal) + (useBlock ? 2 : 0)));
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_ElseIfCondition_RefAssignment(bool useBlock)
+        {
+            var source = $$"""
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                }
+
+                class C
+                {
+                    static void M(in S s, bool condition)
+                    {
+                        ref var c = ref s.Self;
+                        if ((c = ref s.Self).Equals(default(S))) { }
+                        if (condition) { }
+                        else {{(useBlock ? "{" : "")}}
+                            if ((c = ref s.Self).Equals(default(S))) { }
+                        {{(useBlock ? "}" : "")}}
+                        c = ref s.Self;
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // (16,18): error CS8374: Cannot ref-assign 's.Self' to 'c' because 's.Self' has a narrower escape scope than 'c'.
+                //             if ((c = ref s.Self).Equals(default(S))) { }
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "c = ref s.Self").WithArguments("c", "s.Self").WithLocation(16, 18));
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_ElseIfCondition_ExpressionVariables(
+            [CombinatorialValues("Capture(out var result, ref s.Self)", "Capture(ref s.Self) is var result")] string condition,
+            bool useBlock)
+        {
+            var source = $$"""
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                }
+
+                ref struct R
+                {
+                    public ref S Value;
+                }
+
+                class C
+                {
+                    static void M(in S s, bool condition)
+                    {
+                        ref var c = ref s.Self;
+                        if (condition) { }
+                        else {{(useBlock ? "{" : "")}}
+                            if ({{condition}} && (result.Value = ref s.Self).Equals(default(S)))
+                            {
+                                result.Value = ref s.Self;
+                            }
+                        {{(useBlock ? "}" : "")}}
+                        c = ref s.Self;
+                    }
+
+                    static bool Capture(out R result, ref S value)
+                    {
+                        result = Capture(ref value);
+                        return true;
+                    }
+
+                    static R Capture(ref S value) => new R { Value = ref value };
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // (22,17): error CS8374: Cannot ref-assign 's.Self' to 'Value' because 's.Self' has a narrower escape scope than 'Value'.
+                //                 result.Value = ref s.Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "result.Value = ref s.Self").WithArguments("Value", "s.Self").WithLocation(22, 17));
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_EmbeddedStatement_ExpressionVariables(bool useBlock)
+        {
+            var body = "Capture(out var result, ref s.GetValue(GetInt(out var value)));";
+            var source = $$"""
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S
+                {
+                    int _value;
+                    [UnscopedRef] public ref int GetValue(int value) => ref _value;
+                }
+
+                ref struct R
+                {
+                    public ref int Value;
+                }
+
+                class C
+                {
+                    static void M(in S s, bool condition)
+                    {
+                        if (condition)
+                            {{(useBlock ? $"{{ {body} }}" : body)}}
+                    }
+
+                    static void Capture(out R result, ref int value) => result = new R { Value = ref value };
+                    static int GetInt(out int value) => value = 0;
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyEmitDiagnostics();
+        }
+
+        [ConditionalFact(typeof(NoIOperationValidation), Reason = "IOperation validation has a timeout that can fail for this stress test")]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_EmbeddedStatement_LongElseIfChain()
+        {
+            var statements = string.Concat(Enumerable.Repeat("if (condition) c = ref s.Self; else ", 2000)) + "{ }";
+            var source = $$"""
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                }
+
+                class C
+                {
+                    static void M(ref S s, bool condition)
+                    {
+                        ref var c = ref s.Self;
+                        {{statements}}
+                        c = ref s.Self;
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyEmitDiagnostics();
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_Using_RefAssignment(
+            [CombinatorialValues(".Self", ".GetSelf()", "[0]")] string access,
+            bool throughField,
+            bool usingStatement)
+        {
+            var type = throughField ? "Wrapper" : "S";
+            var receiver = throughField ? ".Field" : "";
+            var declarations = usingStatement
+                ? $"using ({type} a = default, b = default)"
+                : $"using {type} a = default, b = default;";
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S : IDisposable
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    [UnscopedRef] public ref S GetSelf() => ref this;
+                    [UnscopedRef] public ref S this[int i] => ref this;
+                    public void Dispose() { }
+                }
+
+                struct Wrapper : IDisposable
+                {
+                    public S Field = default;
+                    public Wrapper() { }
+                    public void Dispose() { }
+                }
+
+                class C
+                {
+                    static void M(bool condition)
+                    {
+                        {{declarations}}
+                        {
+                            ref var c = ref a{{receiver}}{{access}};
+                            if (condition) c = ref b{{receiver}}{{access}};
+                            if (condition)
+                            {
+                                c = ref b{{receiver}}{{access}};
+                            }
+
+                            ref var d = ref b{{receiver}}{{access}};
+                            if (condition)
+                            {
+                                d = ref a{{receiver}}{{access}};
+                            }
+                        }
+                    }
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70);
+            if (throughField)
+            {
+                comp.VerifyDiagnostics(
+                    // (26,28): error CS8374: Cannot ref-assign 'b.Field.Self' to 'c' because 'b.Field.Self' has a narrower escape scope than 'c'.
+                    //             if (condition) c = ref b.Field.Self;
+                    Diagnostic(ErrorCode.ERR_RefAssignNarrower, $"c = ref b.Field{access}").WithArguments("c", $"b.Field{access}").WithLocation(26, 28),
+                    // (29,17): error CS8374: Cannot ref-assign 'b.Field.Self' to 'c' because 'b.Field.Self' has a narrower escape scope than 'c'.
+                    //                 c = ref b.Field.Self;
+                    Diagnostic(ErrorCode.ERR_RefAssignNarrower, $"c = ref b.Field{access}").WithArguments("c", $"b.Field{access}").WithLocation(29, 17),
+                    // (35,17): error CS8374: Cannot ref-assign 'a.Field.Self' to 'd' because 'a.Field.Self' has a narrower escape scope than 'd'.
+                    //                 d = ref a.Field.Self;
+                    Diagnostic(ErrorCode.ERR_RefAssignNarrower, $"d = ref a.Field{access}").WithArguments("d", $"a.Field{access}").WithLocation(35, 17));
+            }
+            else
+            {
+                var verifier = CompileAndVerify(comp, verify: Verification.Fails.WithILVerifyMessage("""
+                    [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    [GetSelf]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    [get_Item]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    """)).VerifyDiagnostics();
+
+                // The member calls use the using locals directly, without defensive copies.
+                var memberName = access == ".Self" ? "Self.get" : "GetSelf()";
+                verifier.VerifyIL("C.M", access == "[0]" ? """
+                    {
+                      // Code size      101 (0x65)
+                      .maxstack  2
+                      .locals init (S V_0, //a
+                                    S V_1) //b
+                      IL_0000:  ldloca.s   V_0
+                      IL_0002:  initobj    "S"
+                      .try
+                      {
+                        IL_0008:  ldloca.s   V_1
+                        IL_000a:  initobj    "S"
+                        .try
+                        {
+                          IL_0010:  ldloca.s   V_0
+                          IL_0012:  ldc.i4.0
+                          IL_0013:  call       "ref S S.this[int].get"
+                          IL_0018:  pop
+                          IL_0019:  ldarg.0
+                          IL_001a:  brfalse.s  IL_0025
+                          IL_001c:  ldloca.s   V_1
+                          IL_001e:  ldc.i4.0
+                          IL_001f:  call       "ref S S.this[int].get"
+                          IL_0024:  pop
+                          IL_0025:  ldarg.0
+                          IL_0026:  brfalse.s  IL_0031
+                          IL_0028:  ldloca.s   V_1
+                          IL_002a:  ldc.i4.0
+                          IL_002b:  call       "ref S S.this[int].get"
+                          IL_0030:  pop
+                          IL_0031:  ldloca.s   V_1
+                          IL_0033:  ldc.i4.0
+                          IL_0034:  call       "ref S S.this[int].get"
+                          IL_0039:  pop
+                          IL_003a:  ldarg.0
+                          IL_003b:  brfalse.s  IL_0046
+                          IL_003d:  ldloca.s   V_0
+                          IL_003f:  ldc.i4.0
+                          IL_0040:  call       "ref S S.this[int].get"
+                          IL_0045:  pop
+                          IL_0046:  leave.s    IL_0064
+                        }
+                        finally
+                        {
+                          IL_0048:  ldloca.s   V_1
+                          IL_004a:  constrained. "S"
+                          IL_0050:  callvirt   "void System.IDisposable.Dispose()"
+                          IL_0055:  endfinally
+                        }
+                      }
+                      finally
+                      {
+                        IL_0056:  ldloca.s   V_0
+                        IL_0058:  constrained. "S"
+                        IL_005e:  callvirt   "void System.IDisposable.Dispose()"
+                        IL_0063:  endfinally
+                      }
+                      IL_0064:  ret
+                    }
+                    """ : $$"""
+                    {
+                      // Code size       96 (0x60)
+                      .maxstack  1
+                      .locals init (S V_0, //a
+                                    S V_1) //b
+                      IL_0000:  ldloca.s   V_0
+                      IL_0002:  initobj    "S"
+                      .try
+                      {
+                        IL_0008:  ldloca.s   V_1
+                        IL_000a:  initobj    "S"
+                        .try
+                        {
+                          IL_0010:  ldloca.s   V_0
+                          IL_0012:  call       "ref S S.{{memberName}}"
+                          IL_0017:  pop
+                          IL_0018:  ldarg.0
+                          IL_0019:  brfalse.s  IL_0023
+                          IL_001b:  ldloca.s   V_1
+                          IL_001d:  call       "ref S S.{{memberName}}"
+                          IL_0022:  pop
+                          IL_0023:  ldarg.0
+                          IL_0024:  brfalse.s  IL_002e
+                          IL_0026:  ldloca.s   V_1
+                          IL_0028:  call       "ref S S.{{memberName}}"
+                          IL_002d:  pop
+                          IL_002e:  ldloca.s   V_1
+                          IL_0030:  call       "ref S S.{{memberName}}"
+                          IL_0035:  pop
+                          IL_0036:  ldarg.0
+                          IL_0037:  brfalse.s  IL_0041
+                          IL_0039:  ldloca.s   V_0
+                          IL_003b:  call       "ref S S.{{memberName}}"
+                          IL_0040:  pop
+                          IL_0041:  leave.s    IL_005f
+                        }
+                        finally
+                        {
+                          IL_0043:  ldloca.s   V_1
+                          IL_0045:  constrained. "S"
+                          IL_004b:  callvirt   "void System.IDisposable.Dispose()"
+                          IL_0050:  endfinally
+                        }
+                      }
+                      finally
+                      {
+                        IL_0051:  ldloca.s   V_0
+                        IL_0053:  constrained. "S"
+                        IL_0059:  callvirt   "void System.IDisposable.Dispose()"
+                        IL_005e:  endfinally
+                      }
+                      IL_005f:  ret
+                    }
+                    """);
+            }
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_ForEach_RefAssignment(
+            [CombinatorialValues(".Self", ".GetSelf()", "[0]")] string access,
+            bool throughField)
+        {
+            var type = throughField ? "Wrapper" : "S";
+            var receiver = throughField ? ".Field" : "";
+            var source = $$"""
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    [UnscopedRef] public ref S GetSelf() => ref this;
+                    [UnscopedRef] public ref S this[int i] => ref this;
+                }
+
+                struct Wrapper
+                {
+                    public S Field = default;
+                    public Wrapper() { }
+                }
+
+                class C
+                {
+                    static void M()
+                    {
+                        foreach (var a in new {{type}}[1])
+                        {
+                            ref var c = ref a{{receiver}}{{access}};
+                            {
+                                c = ref a{{receiver}}{{access}};
+                            }
+                        }
+                    }
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70);
+            if (throughField)
+            {
+                comp.VerifyDiagnostics(
+                    // (24,17): error CS8374: Cannot ref-assign 'a.Field.Self' to 'c' because 'a.Field.Self' has a narrower escape scope than 'c'.
+                    //                 c = ref a.Field.Self;
+                    Diagnostic(ErrorCode.ERR_RefAssignNarrower, $"c = ref a.Field{access}").WithArguments("c", $"a.Field{access}").WithLocation(24, 17));
+            }
+            else
+            {
+                var verifier = CompileAndVerify(comp, verify: Verification.Fails.WithILVerifyMessage("""
+                    [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    [GetSelf]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    [get_Item]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    """)).VerifyDiagnostics();
+
+                // The member calls use the iteration variable directly, without defensive copies.
+                var memberName = access == ".Self" ? "Self.get" : "GetSelf()";
+                verifier.VerifyIL("C.M", access == "[0]" ? """
+                    {
+                      // Code size       48 (0x30)
+                      .maxstack  2
+                      .locals init (S[] V_0,
+                                    int V_1,
+                                    S V_2) //a
+                      IL_0000:  ldc.i4.1
+                      IL_0001:  newarr     "S"
+                      IL_0006:  stloc.0
+                      IL_0007:  ldc.i4.0
+                      IL_0008:  stloc.1
+                      IL_0009:  br.s       IL_0029
+                      IL_000b:  ldloc.0
+                      IL_000c:  ldloc.1
+                      IL_000d:  ldelem     "S"
+                      IL_0012:  stloc.2
+                      IL_0013:  ldloca.s   V_2
+                      IL_0015:  ldc.i4.0
+                      IL_0016:  call       "ref S S.this[int].get"
+                      IL_001b:  pop
+                      IL_001c:  ldloca.s   V_2
+                      IL_001e:  ldc.i4.0
+                      IL_001f:  call       "ref S S.this[int].get"
+                      IL_0024:  pop
+                      IL_0025:  ldloc.1
+                      IL_0026:  ldc.i4.1
+                      IL_0027:  add
+                      IL_0028:  stloc.1
+                      IL_0029:  ldloc.1
+                      IL_002a:  ldloc.0
+                      IL_002b:  ldlen
+                      IL_002c:  conv.i4
+                      IL_002d:  blt.s      IL_000b
+                      IL_002f:  ret
+                    }
+                    """ : $$"""
+                    {
+                      // Code size       46 (0x2e)
+                      .maxstack  2
+                      .locals init (S[] V_0,
+                                    int V_1,
+                                    S V_2) //a
+                      IL_0000:  ldc.i4.1
+                      IL_0001:  newarr     "S"
+                      IL_0006:  stloc.0
+                      IL_0007:  ldc.i4.0
+                      IL_0008:  stloc.1
+                      IL_0009:  br.s       IL_0027
+                      IL_000b:  ldloc.0
+                      IL_000c:  ldloc.1
+                      IL_000d:  ldelem     "S"
+                      IL_0012:  stloc.2
+                      IL_0013:  ldloca.s   V_2
+                      IL_0015:  call       "ref S S.{{memberName}}"
+                      IL_001a:  pop
+                      IL_001b:  ldloca.s   V_2
+                      IL_001d:  call       "ref S S.{{memberName}}"
+                      IL_0022:  pop
+                      IL_0023:  ldloc.1
+                      IL_0024:  ldc.i4.1
+                      IL_0025:  add
+                      IL_0026:  stloc.1
+                      IL_0027:  ldloc.1
+                      IL_0028:  ldloc.0
+                      IL_0029:  ldlen
+                      IL_002a:  conv.i4
+                      IL_002b:  blt.s      IL_000b
+                      IL_002d:  ret
+                    }
+                    """);
+            }
+        }
+
+        [Fact]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_Using_EscapeErrors()
+        {
+            var source = """
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S : IDisposable
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    public void Dispose() { }
+                }
+
+                class C
+                {
+                    static readonly S field;
+
+                    static ref S M()
+                    {
+                        using var a = new S();
+                        ref var c = ref a.Self;
+                        ref readonly var r = ref a;
+                        {
+                            using var b = new S();
+                            c = ref b.Self;
+                            c = ref r.Self;
+                            c = ref field.Self;
+                        }
+                        return ref a.Self;
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // (21,13): error CS8374: Cannot ref-assign 'b.Self' to 'c' because 'b.Self' has a narrower escape scope than 'c'.
+                //             c = ref b.Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "c = ref b.Self").WithArguments("c", "b.Self").WithLocation(21, 13),
+                // (22,13): error CS8374: Cannot ref-assign 'r.Self' to 'c' because 'r.Self' has a narrower escape scope than 'c'.
+                //             c = ref r.Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "c = ref r.Self").WithArguments("c", "r.Self").WithLocation(22, 13),
+                // (23,13): error CS8374: Cannot ref-assign 'field.Self' to 'c' because 'field.Self' has a narrower escape scope than 'c'.
+                //             c = ref field.Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "c = ref field.Self").WithArguments("c", "field.Self").WithLocation(23, 13),
+                // (25,20): error CS8168: Cannot return local 'a' by reference because it is not a ref local
+                //         return ref a.Self;
+                Diagnostic(ErrorCode.ERR_RefReturnLocal, "a").WithArguments("a").WithLocation(25, 20));
+        }
+
+        [Fact]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_ForEach_EscapeErrors()
+        {
+            var source = """
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                }
+
+                class C
+                {
+                    static void Assign()
+                    {
+                        var s = new S();
+                        ref var c = ref s;
+                        foreach (var a in new S[1])
+                        {
+                            c = ref a.Self;
+                        }
+                    }
+
+                    static ref S Return()
+                    {
+                        foreach (var a in new S[1])
+                        {
+                            return ref a.Self;
+                        }
+                        throw null;
+                    }
+
+                    static void ReadOnly()
+                    {
+                        foreach (ref readonly var a in new Span<S>(new S[1]))
+                        {
+                            ref var c = ref a.Self;
+                            {
+                                c = ref a.Self;
+                            }
+                        }
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // (17,13): error CS8374: Cannot ref-assign 'a.Self' to 'c' because 'a.Self' has a narrower escape scope than 'c'.
+                //             c = ref a.Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "c = ref a.Self").WithArguments("c", "a.Self").WithLocation(17, 13),
+                // (25,24): error CS8168: Cannot return local 'a' by reference because it is not a ref local
+                //             return ref a.Self;
+                Diagnostic(ErrorCode.ERR_RefReturnLocal, "a").WithArguments("a").WithLocation(25, 24),
+                // (36,17): error CS8374: Cannot ref-assign 'a.Self' to 'c' because 'a.Self' has a narrower escape scope than 'c'.
+                //                 c = ref a.Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "c = ref a.Self").WithArguments("c", "a.Self").WithLocation(36, 17));
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_Using_MutatesOriginal([CombinatorialValues(".Self", ".GetSelf()", "[0]")] string access)
+        {
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    static void Main()
+                    {
+                        using var a = new S { Value = 1 };
+                        using var b = new S { Value = 2 };
+                        ref var c = ref a{{access}};
+                        c.Value = 3;
+                        {
+                            c = ref b{{access}};
+                            c.Value = 4;
+                        }
+                        Console.WriteLine("{0} {1}", a.Value, b.Value);
+                        {
+                            c = ref a{{access}};
+                            c.Value = 5;
+                        }
+                    }
+                }
+
+                struct S : IDisposable
+                {
+                    public int Value;
+                    [UnscopedRef] public ref S Self => ref this;
+                    [UnscopedRef] public ref S GetSelf() => ref this;
+                    [UnscopedRef] public ref S this[int i] => ref this;
+                    public void Dispose() => Console.WriteLine(Value);
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70, options: TestOptions.ReleaseExe);
+            var verifier = CompileAndVerify(comp, expectedOutput: RefFieldTests.IncludeExpectedOutput("""
+                3 4
+                4
+                5
+                """), verify: Verification.Fails.WithILVerifyMessage("""
+                [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                [GetSelf]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                [get_Item]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                """)).VerifyDiagnostics();
+
+            // The returned references alias the using locals, not defensive copies.
+            var memberName = access == ".Self" ? "Self.get" : "GetSelf()";
+            verifier.VerifyIL("C.Main", access == "[0]" ? """
+                {
+                  // Code size      141 (0x8d)
+                  .maxstack  3
+                  .locals init (S V_0, //a
+                                S V_1, //b
+                                S V_2)
+                  IL_0000:  ldloca.s   V_2
+                  IL_0002:  initobj    "S"
+                  IL_0008:  ldloca.s   V_2
+                  IL_000a:  ldc.i4.1
+                  IL_000b:  stfld      "int S.Value"
+                  IL_0010:  ldloc.2
+                  IL_0011:  stloc.0
+                  .try
+                  {
+                    IL_0012:  ldloca.s   V_2
+                    IL_0014:  initobj    "S"
+                    IL_001a:  ldloca.s   V_2
+                    IL_001c:  ldc.i4.2
+                    IL_001d:  stfld      "int S.Value"
+                    IL_0022:  ldloc.2
+                    IL_0023:  stloc.1
+                    .try
+                    {
+                      IL_0024:  ldloca.s   V_0
+                      IL_0026:  ldc.i4.0
+                      IL_0027:  call       "ref S S.this[int].get"
+                      IL_002c:  ldc.i4.3
+                      IL_002d:  stfld      "int S.Value"
+                      IL_0032:  ldloca.s   V_1
+                      IL_0034:  ldc.i4.0
+                      IL_0035:  call       "ref S S.this[int].get"
+                      IL_003a:  ldc.i4.4
+                      IL_003b:  stfld      "int S.Value"
+                      IL_0040:  ldstr      "{0} {1}"
+                      IL_0045:  ldloc.0
+                      IL_0046:  ldfld      "int S.Value"
+                      IL_004b:  box        "int"
+                      IL_0050:  ldloc.1
+                      IL_0051:  ldfld      "int S.Value"
+                      IL_0056:  box        "int"
+                      IL_005b:  call       "void System.Console.WriteLine(string, object, object)"
+                      IL_0060:  ldloca.s   V_0
+                      IL_0062:  ldc.i4.0
+                      IL_0063:  call       "ref S S.this[int].get"
+                      IL_0068:  ldc.i4.5
+                      IL_0069:  stfld      "int S.Value"
+                      IL_006e:  leave.s    IL_008c
+                    }
+                    finally
+                    {
+                      IL_0070:  ldloca.s   V_1
+                      IL_0072:  constrained. "S"
+                      IL_0078:  callvirt   "void System.IDisposable.Dispose()"
+                      IL_007d:  endfinally
+                    }
+                  }
+                  finally
+                  {
+                    IL_007e:  ldloca.s   V_0
+                    IL_0080:  constrained. "S"
+                    IL_0086:  callvirt   "void System.IDisposable.Dispose()"
+                    IL_008b:  endfinally
+                  }
+                  IL_008c:  ret
+                }
+                """ : $$"""
+                {
+                  // Code size      138 (0x8a)
+                  .maxstack  3
+                  .locals init (S V_0, //a
+                                S V_1, //b
+                                S V_2)
+                  IL_0000:  ldloca.s   V_2
+                  IL_0002:  initobj    "S"
+                  IL_0008:  ldloca.s   V_2
+                  IL_000a:  ldc.i4.1
+                  IL_000b:  stfld      "int S.Value"
+                  IL_0010:  ldloc.2
+                  IL_0011:  stloc.0
+                  .try
+                  {
+                    IL_0012:  ldloca.s   V_2
+                    IL_0014:  initobj    "S"
+                    IL_001a:  ldloca.s   V_2
+                    IL_001c:  ldc.i4.2
+                    IL_001d:  stfld      "int S.Value"
+                    IL_0022:  ldloc.2
+                    IL_0023:  stloc.1
+                    .try
+                    {
+                      IL_0024:  ldloca.s   V_0
+                      IL_0026:  call       "ref S S.{{memberName}}"
+                      IL_002b:  ldc.i4.3
+                      IL_002c:  stfld      "int S.Value"
+                      IL_0031:  ldloca.s   V_1
+                      IL_0033:  call       "ref S S.{{memberName}}"
+                      IL_0038:  ldc.i4.4
+                      IL_0039:  stfld      "int S.Value"
+                      IL_003e:  ldstr      "{0} {1}"
+                      IL_0043:  ldloc.0
+                      IL_0044:  ldfld      "int S.Value"
+                      IL_0049:  box        "int"
+                      IL_004e:  ldloc.1
+                      IL_004f:  ldfld      "int S.Value"
+                      IL_0054:  box        "int"
+                      IL_0059:  call       "void System.Console.WriteLine(string, object, object)"
+                      IL_005e:  ldloca.s   V_0
+                      IL_0060:  call       "ref S S.{{memberName}}"
+                      IL_0065:  ldc.i4.5
+                      IL_0066:  stfld      "int S.Value"
+                      IL_006b:  leave.s    IL_0089
+                    }
+                    finally
+                    {
+                      IL_006d:  ldloca.s   V_1
+                      IL_006f:  constrained. "S"
+                      IL_0075:  callvirt   "void System.IDisposable.Dispose()"
+                      IL_007a:  endfinally
+                    }
+                  }
+                  finally
+                  {
+                    IL_007b:  ldloca.s   V_0
+                    IL_007d:  constrained. "S"
+                    IL_0083:  callvirt   "void System.IDisposable.Dispose()"
+                    IL_0088:  endfinally
+                  }
+                  IL_0089:  ret
+                }
+                """);
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_ForEach_MutatesIterationVariable([CombinatorialValues(".Self", ".GetSelf()", "[0]")] string access)
+        {
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    static void Main()
+                    {
+                        var items = new[] { new S { Value = 1 } };
+                        foreach (var a in items)
+                        {
+                            ref var c = ref a{{access}};
+                            {
+                                c = ref a{{access}};
+                                c.Value = 2;
+                            }
+                            Console.WriteLine(a.Value);
+                        }
+                        Console.WriteLine(items[0].Value);
+                    }
+                }
+
+                struct S
+                {
+                    public int Value;
+                    [UnscopedRef] public ref S Self => ref this;
+                    [UnscopedRef] public ref S GetSelf() => ref this;
+                    [UnscopedRef] public ref S this[int i] => ref this;
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70, options: TestOptions.ReleaseExe);
+            var verifier = CompileAndVerify(comp, expectedOutput: RefFieldTests.IncludeExpectedOutput("""
+                2
+                1
+                """), verify: Verification.Fails.WithILVerifyMessage("""
+                [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                [GetSelf]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                [get_Item]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                """)).VerifyDiagnostics();
+
+            // Foreach copies the array element once; the member calls do not copy the iteration variable.
+            var memberName = access == ".Self" ? "Self.get" : "GetSelf()";
+            verifier.VerifyIL("C.Main", access == "[0]" ? """
+                {
+                  // Code size      109 (0x6d)
+                  .maxstack  5
+                  .locals init (S[] V_0, //items
+                                S V_1,
+                                S[] V_2,
+                                int V_3,
+                                S V_4) //a
+                  IL_0000:  ldc.i4.1
+                  IL_0001:  newarr     "S"
+                  IL_0006:  dup
+                  IL_0007:  ldc.i4.0
+                  IL_0008:  ldloca.s   V_1
+                  IL_000a:  initobj    "S"
+                  IL_0010:  ldloca.s   V_1
+                  IL_0012:  ldc.i4.1
+                  IL_0013:  stfld      "int S.Value"
+                  IL_0018:  ldloc.1
+                  IL_0019:  stelem     "S"
+                  IL_001e:  stloc.0
+                  IL_001f:  ldloc.0
+                  IL_0020:  stloc.2
+                  IL_0021:  ldc.i4.0
+                  IL_0022:  stloc.3
+                  IL_0023:  br.s       IL_0055
+                  IL_0025:  ldloc.2
+                  IL_0026:  ldloc.3
+                  IL_0027:  ldelem     "S"
+                  IL_002c:  stloc.s    V_4
+                  IL_002e:  ldloca.s   V_4
+                  IL_0030:  ldc.i4.0
+                  IL_0031:  call       "ref S S.this[int].get"
+                  IL_0036:  pop
+                  IL_0037:  ldloca.s   V_4
+                  IL_0039:  ldc.i4.0
+                  IL_003a:  call       "ref S S.this[int].get"
+                  IL_003f:  ldc.i4.2
+                  IL_0040:  stfld      "int S.Value"
+                  IL_0045:  ldloc.s    V_4
+                  IL_0047:  ldfld      "int S.Value"
+                  IL_004c:  call       "void System.Console.WriteLine(int)"
+                  IL_0051:  ldloc.3
+                  IL_0052:  ldc.i4.1
+                  IL_0053:  add
+                  IL_0054:  stloc.3
+                  IL_0055:  ldloc.3
+                  IL_0056:  ldloc.2
+                  IL_0057:  ldlen
+                  IL_0058:  conv.i4
+                  IL_0059:  blt.s      IL_0025
+                  IL_005b:  ldloc.0
+                  IL_005c:  ldc.i4.0
+                  IL_005d:  ldelema    "S"
+                  IL_0062:  ldfld      "int S.Value"
+                  IL_0067:  call       "void System.Console.WriteLine(int)"
+                  IL_006c:  ret
+                }
+                """ : $$"""
+                {
+                  // Code size      107 (0x6b)
+                  .maxstack  5
+                  .locals init (S[] V_0, //items
+                                S V_1,
+                                S[] V_2,
+                                int V_3,
+                                S V_4) //a
+                  IL_0000:  ldc.i4.1
+                  IL_0001:  newarr     "S"
+                  IL_0006:  dup
+                  IL_0007:  ldc.i4.0
+                  IL_0008:  ldloca.s   V_1
+                  IL_000a:  initobj    "S"
+                  IL_0010:  ldloca.s   V_1
+                  IL_0012:  ldc.i4.1
+                  IL_0013:  stfld      "int S.Value"
+                  IL_0018:  ldloc.1
+                  IL_0019:  stelem     "S"
+                  IL_001e:  stloc.0
+                  IL_001f:  ldloc.0
+                  IL_0020:  stloc.2
+                  IL_0021:  ldc.i4.0
+                  IL_0022:  stloc.3
+                  IL_0023:  br.s       IL_0053
+                  IL_0025:  ldloc.2
+                  IL_0026:  ldloc.3
+                  IL_0027:  ldelem     "S"
+                  IL_002c:  stloc.s    V_4
+                  IL_002e:  ldloca.s   V_4
+                  IL_0030:  call       "ref S S.{{memberName}}"
+                  IL_0035:  pop
+                  IL_0036:  ldloca.s   V_4
+                  IL_0038:  call       "ref S S.{{memberName}}"
+                  IL_003d:  ldc.i4.2
+                  IL_003e:  stfld      "int S.Value"
+                  IL_0043:  ldloc.s    V_4
+                  IL_0045:  ldfld      "int S.Value"
+                  IL_004a:  call       "void System.Console.WriteLine(int)"
+                  IL_004f:  ldloc.3
+                  IL_0050:  ldc.i4.1
+                  IL_0051:  add
+                  IL_0052:  stloc.3
+                  IL_0053:  ldloc.3
+                  IL_0054:  ldloc.2
+                  IL_0055:  ldlen
+                  IL_0056:  conv.i4
+                  IL_0057:  blt.s      IL_0025
+                  IL_0059:  ldloc.0
+                  IL_005a:  ldc.i4.0
+                  IL_005b:  ldelema    "S"
+                  IL_0060:  ldfld      "int S.Value"
+                  IL_0065:  call       "void System.Console.WriteLine(int)"
+                  IL_006a:  ret
+                }
+                """);
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_Conditional_MutatesOriginal(bool usingLocal, bool condition)
+        {
+            var declaration = usingLocal ? "using var a = new S();" : "foreach (var a in new S[1])";
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    static void Main() => M({{(condition ? "true" : "false")}});
+
+                    static void M(bool condition)
+                    {
+                        {{declaration}}
+                        {
+                            using var b = new S();
+                            ref var c = ref (condition ? ref a : ref b).Self;
+                            {
+                                c = ref (condition ? ref a : ref b).Self;
+                                c.Value = 42;
+                            }
+                            Console.WriteLine("{0}, {1}", a.Value, b.Value);
+                        }
+                    }
+                }
+
+                struct S : IDisposable
+                {
+                    public int Value;
+                    [UnscopedRef] public ref S Self => ref this;
+                    public void Dispose() { }
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70, options: TestOptions.ReleaseExe);
+            var verifier = CompileAndVerify(comp, expectedOutput: RefFieldTests.IncludeExpectedOutput(condition ? "42, 0" : "0, 42"),
+                verify: Verification.Fails.WithILVerifyMessage("""
+                [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                """)).VerifyDiagnostics();
+
+            // Both conditional branches supply the address of the original local, without a defensive copy.
+            verifier.VerifyIL("C.M", usingLocal ? """
+                {
+                  // Code size      115 (0x73)
+                  .maxstack  3
+                  .locals init (S V_0, //a
+                                S V_1) //b
+                  IL_0000:  ldloca.s   V_0
+                  IL_0002:  initobj    "S"
+                  .try
+                  {
+                    IL_0008:  ldloca.s   V_1
+                    IL_000a:  initobj    "S"
+                    .try
+                    {
+                      IL_0010:  ldarg.0
+                      IL_0011:  brtrue.s   IL_0017
+                      IL_0013:  ldloca.s   V_1
+                      IL_0015:  br.s       IL_0019
+                      IL_0017:  ldloca.s   V_0
+                      IL_0019:  call       "ref S S.Self.get"
+                      IL_001e:  pop
+                      IL_001f:  ldarg.0
+                      IL_0020:  brtrue.s   IL_0026
+                      IL_0022:  ldloca.s   V_1
+                      IL_0024:  br.s       IL_0028
+                      IL_0026:  ldloca.s   V_0
+                      IL_0028:  call       "ref S S.Self.get"
+                      IL_002d:  ldc.i4.s   42
+                      IL_002f:  stfld      "int S.Value"
+                      IL_0034:  ldstr      "{0}, {1}"
+                      IL_0039:  ldloc.0
+                      IL_003a:  ldfld      "int S.Value"
+                      IL_003f:  box        "int"
+                      IL_0044:  ldloc.1
+                      IL_0045:  ldfld      "int S.Value"
+                      IL_004a:  box        "int"
+                      IL_004f:  call       "void System.Console.WriteLine(string, object, object)"
+                      IL_0054:  leave.s    IL_0072
+                    }
+                    finally
+                    {
+                      IL_0056:  ldloca.s   V_1
+                      IL_0058:  constrained. "S"
+                      IL_005e:  callvirt   "void System.IDisposable.Dispose()"
+                      IL_0063:  endfinally
+                    }
+                  }
+                  finally
+                  {
+                    IL_0064:  ldloca.s   V_0
+                    IL_0066:  constrained. "S"
+                    IL_006c:  callvirt   "void System.IDisposable.Dispose()"
+                    IL_0071:  endfinally
+                  }
+                  IL_0072:  ret
+                }
+                """ : """
+                {
+                  // Code size      122 (0x7a)
+                  .maxstack  3
+                  .locals init (S[] V_0,
+                                int V_1,
+                                S V_2, //a
+                                S V_3) //b
+                  IL_0000:  ldc.i4.1
+                  IL_0001:  newarr     "S"
+                  IL_0006:  stloc.0
+                  IL_0007:  ldc.i4.0
+                  IL_0008:  stloc.1
+                  IL_0009:  br.s       IL_0073
+                  IL_000b:  ldloc.0
+                  IL_000c:  ldloc.1
+                  IL_000d:  ldelem     "S"
+                  IL_0012:  stloc.2
+                  IL_0013:  ldloca.s   V_3
+                  IL_0015:  initobj    "S"
+                  .try
+                  {
+                    IL_001b:  ldarg.0
+                    IL_001c:  brtrue.s   IL_0022
+                    IL_001e:  ldloca.s   V_3
+                    IL_0020:  br.s       IL_0024
+                    IL_0022:  ldloca.s   V_2
+                    IL_0024:  call       "ref S S.Self.get"
+                    IL_0029:  pop
+                    IL_002a:  ldarg.0
+                    IL_002b:  brtrue.s   IL_0031
+                    IL_002d:  ldloca.s   V_3
+                    IL_002f:  br.s       IL_0033
+                    IL_0031:  ldloca.s   V_2
+                    IL_0033:  call       "ref S S.Self.get"
+                    IL_0038:  ldc.i4.s   42
+                    IL_003a:  stfld      "int S.Value"
+                    IL_003f:  ldstr      "{0}, {1}"
+                    IL_0044:  ldloc.2
+                    IL_0045:  ldfld      "int S.Value"
+                    IL_004a:  box        "int"
+                    IL_004f:  ldloc.3
+                    IL_0050:  ldfld      "int S.Value"
+                    IL_0055:  box        "int"
+                    IL_005a:  call       "void System.Console.WriteLine(string, object, object)"
+                    IL_005f:  leave.s    IL_006f
+                  }
+                  finally
+                  {
+                    IL_0061:  ldloca.s   V_3
+                    IL_0063:  constrained. "S"
+                    IL_0069:  callvirt   "void System.IDisposable.Dispose()"
+                    IL_006e:  endfinally
+                  }
+                  IL_006f:  ldloc.1
+                  IL_0070:  ldc.i4.1
+                  IL_0071:  add
+                  IL_0072:  stloc.1
+                  IL_0073:  ldloc.1
+                  IL_0074:  ldloc.0
+                  IL_0075:  ldlen
+                  IL_0076:  conv.i4
+                  IL_0077:  blt.s      IL_000b
+                  IL_0079:  ret
+                }
+                """);
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_Conditional_EscapeErrors(bool usingLocal, bool readOnlyFirst)
+        {
+            var declaration = usingLocal ? "using var a = new S();" : "foreach (var a in new S[1])";
+            var receiver = readOnlyFirst ? "(condition ? ref r : ref a)" : "(condition ? ref a : ref r)";
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    static void M(bool condition)
+                    {
+                        {{declaration}}
+                        {
+                            var b = new S();
+                            ref readonly var r = ref b;
+                            ref var c = ref {{receiver}}.Self;
+                            {
+                                c = ref {{receiver}}.Self;
+                            }
+                        }
+                    }
+                }
+
+                struct S : IDisposable
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    public void Dispose() { }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // (14,17): error CS8374: Cannot ref-assign '(condition ? ref a : ref r).Self' to 'c' because '(condition ? ref a : ref r).Self' has a narrower escape scope than 'c'.
+                //                 c = ref (condition ? ref a : ref r).Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, $"c = ref {receiver}.Self").WithArguments("c", $"{receiver}.Self").WithLocation(14, 17));
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_RefAssignment_MutatesOriginal(bool usingLocal)
+        {
+            var declaration = usingLocal ? "using var a = new S();" : "foreach (var a in new S[1])";
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    static void Main()
+                    {
+                        {{declaration}}
+                        {
+                            var b = new S();
+                            ref var r = ref b;
+                            ref var c = ref (r = ref a.Self).Self;
+                            {
+                                c = ref (r = ref a.Self).Self;
+                                c.Value = 42;
+                            }
+                            Console.WriteLine("{0}, {1}", a.Value, b.Value);
+                        }
+                    }
+                }
+
+                struct S : IDisposable
+                {
+                    public int Value;
+                    [UnscopedRef] public ref S Self => ref this;
+                    public void Dispose() { }
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70, options: TestOptions.ReleaseExe);
+            var verifier = CompileAndVerify(comp, expectedOutput: RefFieldTests.IncludeExpectedOutput("42, 0"),
+                verify: Verification.Fails.WithILVerifyMessage("""
+                [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                """)).VerifyDiagnostics();
+
+            // The ref-assignment result is used directly as a receiver, without a defensive copy.
+            verifier.VerifyIL("C.Main", usingLocal ? """
+                {
+                  // Code size       97 (0x61)
+                  .maxstack  3
+                  .locals init (S V_0, //a
+                                S V_1) //b
+                  IL_0000:  ldloca.s   V_0
+                  IL_0002:  initobj    "S"
+                  .try
+                  {
+                    IL_0008:  ldloca.s   V_1
+                    IL_000a:  initobj    "S"
+                    IL_0010:  ldloca.s   V_0
+                    IL_0012:  call       "ref S S.Self.get"
+                    IL_0017:  call       "ref S S.Self.get"
+                    IL_001c:  pop
+                    IL_001d:  ldloca.s   V_0
+                    IL_001f:  call       "ref S S.Self.get"
+                    IL_0024:  call       "ref S S.Self.get"
+                    IL_0029:  ldc.i4.s   42
+                    IL_002b:  stfld      "int S.Value"
+                    IL_0030:  ldstr      "{0}, {1}"
+                    IL_0035:  ldloc.0
+                    IL_0036:  ldfld      "int S.Value"
+                    IL_003b:  box        "int"
+                    IL_0040:  ldloc.1
+                    IL_0041:  ldfld      "int S.Value"
+                    IL_0046:  box        "int"
+                    IL_004b:  call       "void System.Console.WriteLine(string, object, object)"
+                    IL_0050:  leave.s    IL_0060
+                  }
+                  finally
+                  {
+                    IL_0052:  ldloca.s   V_0
+                    IL_0054:  constrained. "S"
+                    IL_005a:  callvirt   "void System.IDisposable.Dispose()"
+                    IL_005f:  endfinally
+                  }
+                  IL_0060:  ret
+                }
+                """ : """
+                {
+                  // Code size      102 (0x66)
+                  .maxstack  3
+                  .locals init (S[] V_0,
+                                int V_1,
+                                S V_2, //a
+                                S V_3) //b
+                  IL_0000:  ldc.i4.1
+                  IL_0001:  newarr     "S"
+                  IL_0006:  stloc.0
+                  IL_0007:  ldc.i4.0
+                  IL_0008:  stloc.1
+                  IL_0009:  br.s       IL_005f
+                  IL_000b:  ldloc.0
+                  IL_000c:  ldloc.1
+                  IL_000d:  ldelem     "S"
+                  IL_0012:  stloc.2
+                  IL_0013:  ldloca.s   V_3
+                  IL_0015:  initobj    "S"
+                  IL_001b:  ldloca.s   V_2
+                  IL_001d:  call       "ref S S.Self.get"
+                  IL_0022:  call       "ref S S.Self.get"
+                  IL_0027:  pop
+                  IL_0028:  ldloca.s   V_2
+                  IL_002a:  call       "ref S S.Self.get"
+                  IL_002f:  call       "ref S S.Self.get"
+                  IL_0034:  ldc.i4.s   42
+                  IL_0036:  stfld      "int S.Value"
+                  IL_003b:  ldstr      "{0}, {1}"
+                  IL_0040:  ldloc.2
+                  IL_0041:  ldfld      "int S.Value"
+                  IL_0046:  box        "int"
+                  IL_004b:  ldloc.3
+                  IL_004c:  ldfld      "int S.Value"
+                  IL_0051:  box        "int"
+                  IL_0056:  call       "void System.Console.WriteLine(string, object, object)"
+                  IL_005b:  ldloc.1
+                  IL_005c:  ldc.i4.1
+                  IL_005d:  add
+                  IL_005e:  stloc.1
+                  IL_005f:  ldloc.1
+                  IL_0060:  ldloc.0
+                  IL_0061:  ldlen
+                  IL_0062:  conv.i4
+                  IL_0063:  blt.s      IL_000b
+                  IL_0065:  ret
+                }
+                """);
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_RefAssignment_EscapeErrors(bool usingLocal)
+        {
+            var declaration = usingLocal ? "using var a = new S();" : "foreach (var a in new S[1])";
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    static void M()
+                    {
+                        {{declaration}}
+                        {
+                            var b = new S();
+                            ref readonly var r = ref b;
+                            ref var c = ref (r = ref a).Self;
+                            {
+                                c = ref (r = ref a).Self;
+                            }
+                        }
+                    }
+                }
+
+                struct S : IDisposable
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    public void Dispose() { }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyEmitDiagnostics(
+                // (14,17): error CS8374: Cannot ref-assign '(r = ref a).Self' to 'c' because '(r = ref a).Self' has a narrower escape scope than 'c'.
+                //                 c = ref (r = ref a).Self;
+                Diagnostic(ErrorCode.ERR_RefAssignNarrower, "c = ref (r = ref a).Self").WithArguments("c", "(r = ref a).Self").WithLocation(14, 17));
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_Field_Mutation(
+            [CombinatorialValues(".Self", ".GetSelf()", "[0]")] string access,
+            bool isValueType,
+            bool nested)
+        {
+            var kind = isValueType ? "struct" : "class";
+            var receiver = nested ? ".Nested.Field" : ".Field";
+            var source = $$"""
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    static void Main()
+                    {
+                        using (var a = new Wrapper())
+                        {
+                            ref var c = ref a{{receiver}}{{access}};
+                            c.Value = 42;
+                            Console.WriteLine("{0} {1}", c.Value, a{{receiver}}.Value);
+                        }
+
+                        var items = new[] { new Wrapper() };
+                        foreach (var a in items)
+                        {
+                            ref var c = ref a{{receiver}}{{access}};
+                            c.Value = 42;
+                            Console.WriteLine("{0} {1}", c.Value, a{{receiver}}.Value);
+                        }
+                        Console.WriteLine(items[0]{{receiver}}.Value);
+                    }
+                }
+
+                {{kind}} Wrapper : IDisposable
+                {
+                    public S Field = default;
+                    public Nested Nested = default;
+                    public Wrapper() { }
+                    public void Dispose() { }
+                }
+
+                struct Nested
+                {
+                    public S Field = default;
+                    public Nested() { }
+                }
+
+                struct S
+                {
+                    public int Value;
+                    [UnscopedRef] public ref S Self => ref this;
+                    [UnscopedRef] public ref S GetSelf() => ref this;
+                    [UnscopedRef] public ref S this[int i] => ref this;
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70, options: TestOptions.ReleaseExe);
+            var expectedOutput = isValueType ? """
+                42 0
+                42 0
+                0
+                """ : """
+                42 42
+                42 42
+                42
+                """;
+            var verifier = CompileAndVerify(comp, expectedOutput: RefFieldTests.IncludeExpectedOutput(expectedOutput),
+                verify: Verification.Fails.WithILVerifyMessage("""
+                    [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    [GetSelf]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    [get_Item]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                    """)).VerifyDiagnostics();
+
+            if (!isValueType && nested && access == ".Self")
+            {
+                // The nested field on a class container is used without a defensive copy.
+                verifier.VerifyIL("C.Main", """
+                    {
+                      // Code size      222 (0xde)
+                      .maxstack  4
+                      .locals init (Wrapper[] V_0, //items
+                                    Wrapper V_1, //a
+                                    S& V_2, //c
+                                    Wrapper[] V_3,
+                                    int V_4,
+                                    Wrapper V_5, //a
+                                    S& V_6) //c
+                      IL_0000:  newobj     "Wrapper..ctor()"
+                      IL_0005:  stloc.1
+                      .try
+                      {
+                        IL_0006:  ldloc.1
+                        IL_0007:  ldflda     "Nested Wrapper.Nested"
+                        IL_000c:  ldflda     "S Nested.Field"
+                        IL_0011:  call       "ref S S.Self.get"
+                        IL_0016:  stloc.2
+                        IL_0017:  ldloc.2
+                        IL_0018:  ldc.i4.s   42
+                        IL_001a:  stfld      "int S.Value"
+                        IL_001f:  ldstr      "{0} {1}"
+                        IL_0024:  ldloc.2
+                        IL_0025:  ldfld      "int S.Value"
+                        IL_002a:  box        "int"
+                        IL_002f:  ldloc.1
+                        IL_0030:  ldflda     "Nested Wrapper.Nested"
+                        IL_0035:  ldflda     "S Nested.Field"
+                        IL_003a:  ldfld      "int S.Value"
+                        IL_003f:  box        "int"
+                        IL_0044:  call       "void System.Console.WriteLine(string, object, object)"
+                        IL_0049:  leave.s    IL_0055
+                      }
+                      finally
+                      {
+                        IL_004b:  ldloc.1
+                        IL_004c:  brfalse.s  IL_0054
+                        IL_004e:  ldloc.1
+                        IL_004f:  callvirt   "void System.IDisposable.Dispose()"
+                        IL_0054:  endfinally
+                      }
+                      IL_0055:  ldc.i4.1
+                      IL_0056:  newarr     "Wrapper"
+                      IL_005b:  dup
+                      IL_005c:  ldc.i4.0
+                      IL_005d:  newobj     "Wrapper..ctor()"
+                      IL_0062:  stelem.ref
+                      IL_0063:  stloc.0
+                      IL_0064:  ldloc.0
+                      IL_0065:  stloc.3
+                      IL_0066:  ldc.i4.0
+                      IL_0067:  stloc.s    V_4
+                      IL_0069:  br.s       IL_00bf
+                      IL_006b:  ldloc.3
+                      IL_006c:  ldloc.s    V_4
+                      IL_006e:  ldelem.ref
+                      IL_006f:  stloc.s    V_5
+                      IL_0071:  ldloc.s    V_5
+                      IL_0073:  ldflda     "Nested Wrapper.Nested"
+                      IL_0078:  ldflda     "S Nested.Field"
+                      IL_007d:  call       "ref S S.Self.get"
+                      IL_0082:  stloc.s    V_6
+                      IL_0084:  ldloc.s    V_6
+                      IL_0086:  ldc.i4.s   42
+                      IL_0088:  stfld      "int S.Value"
+                      IL_008d:  ldstr      "{0} {1}"
+                      IL_0092:  ldloc.s    V_6
+                      IL_0094:  ldfld      "int S.Value"
+                      IL_0099:  box        "int"
+                      IL_009e:  ldloc.s    V_5
+                      IL_00a0:  ldflda     "Nested Wrapper.Nested"
+                      IL_00a5:  ldflda     "S Nested.Field"
+                      IL_00aa:  ldfld      "int S.Value"
+                      IL_00af:  box        "int"
+                      IL_00b4:  call       "void System.Console.WriteLine(string, object, object)"
+                      IL_00b9:  ldloc.s    V_4
+                      IL_00bb:  ldc.i4.1
+                      IL_00bc:  add
+                      IL_00bd:  stloc.s    V_4
+                      IL_00bf:  ldloc.s    V_4
+                      IL_00c1:  ldloc.3
+                      IL_00c2:  ldlen
+                      IL_00c3:  conv.i4
+                      IL_00c4:  blt.s      IL_006b
+                      IL_00c6:  ldloc.0
+                      IL_00c7:  ldc.i4.0
+                      IL_00c8:  ldelem.ref
+                      IL_00c9:  ldflda     "Nested Wrapper.Nested"
+                      IL_00ce:  ldflda     "S Nested.Field"
+                      IL_00d3:  ldfld      "int S.Value"
+                      IL_00d8:  call       "void System.Console.WriteLine(int)"
+                      IL_00dd:  ret
+                    }
+                    """);
+            }
+        }
+
+        [Theory, CombinatorialData]
+        [WorkItem("https://github.com/dotnet/roslyn/issues/85694")]
+        public void LocalReceiver_Using_RefField_RefAssignment([CombinatorialValues(".Self", ".GetSelf()", "[0]")] string access)
+        {
+            var source = $$"""
+                using System.Diagnostics.CodeAnalysis;
+
+                struct S
+                {
+                    [UnscopedRef] public ref S Self => ref this;
+                    [UnscopedRef] public ref S GetSelf() => ref this;
+                    [UnscopedRef] public ref S this[int i] => ref this;
+                }
+
+                ref struct Wrapper
+                {
+                    public ref S Field;
+                    public Wrapper(ref S value) => Field = ref value;
+                    public void Dispose() { }
+                }
+
+                class C
+                {
+                    static void M()
+                    {
+                        var s = new S();
+                        using var a = new Wrapper(ref s);
+                        ref var c = ref a.Field{{access}};
+                        {
+                            c = ref a.Field{{access}};
+                        }
+                    }
+                }
+                """;
+            var comp = CreateCompilation(source, targetFramework: TargetFramework.Net70);
+            var verifier = CompileAndVerify(comp, verify: Verification.Fails.WithILVerifyMessage("""
+                [get_Self]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                [GetSelf]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                [get_Item]: Return type is ByRef, TypedReference, ArgHandle, or ArgIterator. { Offset = 0x1 }
+                """)).VerifyDiagnostics();
+
+            // Loading the ref field supplies the original receiver's address, without a defensive copy.
+            var memberName = access == ".Self" ? "Self.get" : "GetSelf()";
+            verifier.VerifyIL("C.M", access == "[0]" ? """
+                {
+                  // Code size       55 (0x37)
+                  .maxstack  2
+                  .locals init (S V_0, //s
+                                Wrapper V_1) //a
+                  IL_0000:  ldloca.s   V_0
+                  IL_0002:  initobj    "S"
+                  IL_0008:  ldloca.s   V_0
+                  IL_000a:  newobj     "Wrapper..ctor(ref S)"
+                  IL_000f:  stloc.1
+                  .try
+                  {
+                    IL_0010:  ldloca.s   V_1
+                    IL_0012:  ldfld      "ref S Wrapper.Field"
+                    IL_0017:  ldc.i4.0
+                    IL_0018:  call       "ref S S.this[int].get"
+                    IL_001d:  pop
+                    IL_001e:  ldloca.s   V_1
+                    IL_0020:  ldfld      "ref S Wrapper.Field"
+                    IL_0025:  ldc.i4.0
+                    IL_0026:  call       "ref S S.this[int].get"
+                    IL_002b:  pop
+                    IL_002c:  leave.s    IL_0036
+                  }
+                  finally
+                  {
+                    IL_002e:  ldloca.s   V_1
+                    IL_0030:  call       "void Wrapper.Dispose()"
+                    IL_0035:  endfinally
+                  }
+                  IL_0036:  ret
+                }
+                """ : $$"""
+                {
+                  // Code size       53 (0x35)
+                  .maxstack  1
+                  .locals init (S V_0, //s
+                                Wrapper V_1) //a
+                  IL_0000:  ldloca.s   V_0
+                  IL_0002:  initobj    "S"
+                  IL_0008:  ldloca.s   V_0
+                  IL_000a:  newobj     "Wrapper..ctor(ref S)"
+                  IL_000f:  stloc.1
+                  .try
+                  {
+                    IL_0010:  ldloca.s   V_1
+                    IL_0012:  ldfld      "ref S Wrapper.Field"
+                    IL_0017:  call       "ref S S.{{memberName}}"
+                    IL_001c:  pop
+                    IL_001d:  ldloca.s   V_1
+                    IL_001f:  ldfld      "ref S Wrapper.Field"
+                    IL_0024:  call       "ref S S.{{memberName}}"
+                    IL_0029:  pop
+                    IL_002a:  leave.s    IL_0034
+                  }
+                  finally
+                  {
+                    IL_002c:  ldloca.s   V_1
+                    IL_002e:  call       "void Wrapper.Dispose()"
+                    IL_0033:  endfinally
+                  }
+                  IL_0034:  ret
+                }
+                """);
+        }
+
         [Fact]
         public void LocalScope_DeclarationExpression_01()
         {
@@ -12322,6 +14018,675 @@ public struct Vec4
                 // (25,20): error CS8352: Cannot use variable 'y' in this context because it may expose referenced variables outside of their declaration scope
                 //             return y;
                 Diagnostic(ErrorCode.ERR_EscapeVariable, "y").WithArguments("y").WithLocation(25, 20));
+        }
+
+        [Theory, CombinatorialData, WorkItem("https://github.com/dotnet/roslyn/issues/86691")]
+        public void ForEach_GetEnumerator_UnscopedReceiver(bool? extensionMember)
+        {
+            var getEnumeratorSource = extensionMember switch
+            {
+                true => """
+                    static class E
+                    {
+                        extension(in S s)
+                        {
+                            public Enumerator GetEnumerator() => new Enumerator { P = ref s.F };
+                        }
+                    }
+                    """,
+                false => """
+                    static class E
+                    {
+                        public static Enumerator GetEnumerator(this in S s) => new Enumerator { P = ref s.F };
+                    }
+                    """,
+                null => """
+                    using System.Diagnostics.CodeAnalysis;
+                    partial struct S
+                    {
+                        [UnscopedRef] public Enumerator GetEnumerator() => new Enumerator { P = ref F };
+                    }
+                    """,
+            };
+            var source = """
+                class C
+                {
+                    static ref readonly int Local()
+                    {
+                        S s = default;
+                        foreach (ref readonly int x in s)
+                            return ref x; // 1
+                        throw null;
+                    }
+
+                    static ref readonly int RefParameter(ref S s)
+                    {
+                        foreach (ref readonly int x in s)
+                            return ref x;
+                        throw null;
+                    }
+
+                    static ref readonly int RValue()
+                    {
+                        foreach (ref readonly int x in GetS())
+                            return ref x; // 2
+                        throw null;
+                    }
+
+                    static ref readonly int Explicit()
+                    {
+                        S s = default;
+                        var e = s.GetEnumerator();
+                        e.MoveNext();
+                        return ref e.Current; // 3
+                    }
+
+                    static S GetS() => default;
+                }
+
+                partial struct S
+                {
+                    public int F;
+                }
+
+                ref struct Enumerator
+                {
+                    public ref readonly int P;
+                    bool _done;
+                    public ref readonly int Current => ref P;
+                    public bool MoveNext() => !_done && (_done = true);
+                }
+                """;
+            CreateCompilation([source, getEnumeratorSource], targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // (7,24): error CS8157: Cannot return 'x' by reference because it was initialized to a value that cannot be returned by reference
+                //             return ref x; // 1
+                Diagnostic(ErrorCode.ERR_RefReturnNonreturnableLocal, "x").WithArguments("x").WithLocation(7, 24),
+                // (21,24): error CS8157: Cannot return 'x' by reference because it was initialized to a value that cannot be returned by reference
+                //             return ref x; // 2
+                Diagnostic(ErrorCode.ERR_RefReturnNonreturnableLocal, "x").WithArguments("x").WithLocation(21, 24),
+                // (30,20): error CS8352: Cannot use variable 'e' in this context because it may expose referenced variables outside of their declaration scope
+                //         return ref e.Current; // 3
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "e").WithArguments("e").WithLocation(30, 20));
+        }
+
+        [Fact, WorkItem("https://github.com/dotnet/roslyn/issues/86691")]
+        public void ForEach_GetEnumerator_UnscopedReceiver_Copies()
+        {
+            var source = """
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    readonly S _s = default;
+                    S _t = default;
+
+                    static void Outer(ref ReadOnlySpan<int> outer)
+                    {
+                        S s = default;
+                        foreach (var x in s)
+                            outer = x; // 1
+                    }
+
+                    static ReadOnlySpan<int> Nullable(S? s)
+                    {
+                        foreach (var x in s)
+                            return x; // 2
+                        return default;
+                    }
+
+                    void ReadOnlyField(ref ReadOnlySpan<int> outer)
+                    {
+                        foreach (var x in _s)
+                            outer = x; // 3
+                    }
+
+                    void Field(ref ReadOnlySpan<int> outer)
+                    {
+                        foreach (var x in _t)
+                            outer = x;
+                    }
+                }
+
+                struct S
+                {
+                    public int F;
+                    [UnscopedRef] public Enumerator GetEnumerator() => new Enumerator { P = ref F };
+                }
+
+                ref struct Enumerator
+                {
+                    public ref int P;
+                    bool _done;
+                    public ReadOnlySpan<int> Current => new ReadOnlySpan<int>(in P);
+                    public bool MoveNext() => !_done && (_done = true);
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net70).VerifyDiagnostics(
+                // (13,21): error CS8352: Cannot use variable 'x' in this context because it may expose referenced variables outside of their declaration scope
+                //             outer = x; // 1
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "x").WithArguments("x").WithLocation(13, 21),
+                // (19,20): error CS8352: Cannot use variable 'x' in this context because it may expose referenced variables outside of their declaration scope
+                //             return x; // 2
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "x").WithArguments("x").WithLocation(19, 20),
+                // (26,21): error CS8352: Cannot use variable 'x' in this context because it may expose referenced variables outside of their declaration scope
+                //             outer = x; // 3
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "x").WithArguments("x").WithLocation(26, 21));
+        }
+
+        [Fact, WorkItem("https://github.com/dotnet/roslyn/issues/74325")]
+        public void ForEach_Current_UnscopedReceiver_ByRef()
+        {
+            var source = """
+                using System.Diagnostics.CodeAnalysis;
+
+                struct Collection
+                {
+                    public Enumerator GetEnumerator() => default;
+                }
+
+                struct Enumerator
+                {
+                    int _value;
+                    [UnscopedRef] public ref int Current => ref _value;
+                    public bool MoveNext() => false;
+                }
+
+                class C
+                {
+                    static ref int M()
+                    {
+                        foreach (ref int item in new Collection())
+                            return ref item;
+                        throw null;
+                    }
+
+                    static ref int Explicit()
+                    {
+                        var e = new Collection().GetEnumerator();
+                        e.MoveNext();
+                        return ref e.Current;
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics(
+                // (20,24): error CS8157: Cannot return 'item' by reference because it was initialized to a value that cannot be returned by reference
+                //             return ref item;
+                Diagnostic(ErrorCode.ERR_RefReturnNonreturnableLocal, "item").WithArguments("item").WithLocation(20, 24),
+                // (28,20): error CS8168: Cannot return local 'e' by reference because it is not a ref local
+                //         return ref e.Current;
+                Diagnostic(ErrorCode.ERR_RefReturnLocal, "e").WithArguments("e").WithLocation(28, 20));
+        }
+
+        [Fact, WorkItem("https://github.com/dotnet/roslyn/issues/74325")]
+        public void ForEach_Current_UnscopedReceiver_ByValue()
+        {
+            var source = """
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct Collection
+                {
+                    public Enumerator GetEnumerator() => default;
+                }
+
+                struct Enumerator
+                {
+                    int _value;
+                    [UnscopedRef] public Span<int> Current => new Span<int>(ref _value);
+                    public bool MoveNext() => false;
+                }
+
+                class C
+                {
+                    static Span<int> M()
+                    {
+                        foreach (var item in new Collection())
+                            return item;
+                        throw null;
+                    }
+
+                    static Span<int> Explicit()
+                    {
+                        var e = new Collection().GetEnumerator();
+                        e.MoveNext();
+                        return e.Current;
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics(
+                // (21,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item;
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(21, 20),
+                // (29,16): error CS8168: Cannot return local 'e' by reference because it is not a ref local
+                //         return e.Current;
+                Diagnostic(ErrorCode.ERR_RefReturnLocal, "e").WithArguments("e").WithLocation(29, 16));
+        }
+
+        [Fact]
+        public void ForEach_ScopedRefIteration_ValidatesValueEscape()
+        {
+            var source = """
+                using System;
+                using System.Diagnostics.CodeAnalysis;
+
+                ref struct Collection
+                {
+                    Span<int> _span;
+                    public Collection(Span<int> span) => _span = span;
+                    public Enumerator GetEnumerator() => new Enumerator(_span);
+                }
+
+                ref struct Enumerator
+                {
+                    Span<int> _span;
+                    public Enumerator(Span<int> span) => _span = span;
+                    [UnscopedRef] public ref Span<int> Current => ref _span;
+                    public bool MoveNext() => false;
+                }
+
+                class C
+                {
+                    static Span<int> PlainValue()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        foreach (Span<int> item in collection)
+                            return item; // 1: PlainValue
+                        return default;
+                    }
+
+                    static Span<int> PlainValue_Explicit()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        var e = collection.GetEnumerator();
+                        if (e.MoveNext())
+                        {
+                            Span<int> item = e.Current;
+                            return item; // 2: PlainValue_Explicit
+                        }
+                        return default;
+                    }
+
+                    static Span<int> ScopedValue()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        foreach (scoped Span<int> item in collection)
+                            return item; // 3: ScopedValue
+                        return default;
+                    }
+
+                    static Span<int> ScopedValue_Explicit()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        var e = collection.GetEnumerator();
+                        if (e.MoveNext())
+                        {
+                            scoped Span<int> item = e.Current;
+                            return item; // 4: ScopedValue_Explicit
+                        }
+                        return default;
+                    }
+
+                    static Span<int> PlainRef()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        foreach (ref Span<int> item in collection)
+                            return item; // 5: PlainRef
+                        return default;
+                    }
+
+                    static Span<int> PlainRef_Explicit()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        var e = collection.GetEnumerator();
+                        if (e.MoveNext())
+                        {
+                            ref Span<int> item = ref e.Current;
+                            return item; // 6: PlainRef_Explicit
+                        }
+                        return default;
+                    }
+
+                    static Span<int> ScopedRef()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        foreach (scoped ref Span<int> item in collection) // 7: ScopedRef
+                            return item;
+                        return default;
+                    }
+
+                    static Span<int> ScopedRef_Explicit()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        var e = collection.GetEnumerator();
+                        if (e.MoveNext())
+                        {
+                            scoped ref Span<int> item = ref e.Current; // 8: ScopedRef_Explicit
+                            return item;
+                        }
+                        return default;
+                    }
+
+                    static Span<int> ScopedRefReadonly()
+                    {
+                        Span<int> span = stackalloc int[1];
+                        Collection collection = new(span);
+                        foreach (scoped ref readonly Span<int> item in collection) // 9: ScopedRefReadonly
+                            return item;
+                        return default;
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics(
+                // (26,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 1: PlainValue
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(26, 20),
+                // (38,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 2: PlainValue_Explicit
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(38, 20),
+                // (48,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 3: ScopedValue
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(48, 20),
+                // (60,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 4: ScopedValue_Explicit
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(60, 20),
+                // (70,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 5: PlainRef
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(70, 20),
+                // (82,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 6: PlainRef_Explicit
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(82, 20),
+                // (91,39): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //         foreach (scoped ref Span<int> item in collection) // 7: ScopedRef
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(91, 39),
+                // (103,45): error CS8352: Cannot use variable 'e' in this context because it may expose referenced variables outside of their declaration scope
+                //             scoped ref Span<int> item = ref e.Current; // 8: ScopedRef_Explicit
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "e").WithArguments("e").WithLocation(103, 45),
+                // (113,48): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //         foreach (scoped ref readonly Span<int> item in collection) // 9: ScopedRefReadonly
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(113, 48));
+        }
+
+        [Fact]
+        public void ForEach_InConversion_TreatsCurrentAsValue()
+        {
+            var source = """
+                using System.Diagnostics.CodeAnalysis;
+
+                class C
+                {
+                    public static int Value;
+
+                    struct Collection
+                    {
+                        public Enumerator GetEnumerator() => default;
+                    }
+
+                    struct Enumerator
+                    {
+                        public bool MoveNext() => false;
+                        public ref int Current => ref Value;
+                    }
+
+                    ref struct LocalCollection
+                    {
+                        private int _value;
+                        public LocalCollection(int value) => _value = value;
+                        [UnscopedRef] public LocalEnumerator GetEnumerator() => new(ref _value);
+                    }
+
+                    ref struct LocalEnumerator
+                    {
+                        private ref int _value;
+                        public LocalEnumerator(ref int value) => _value = ref value;
+                        public bool MoveNext() => false;
+                        public ref int Current => ref _value;
+                    }
+
+                    ref struct Result
+                    {
+                        public static implicit operator Result(in int value) => default;
+                    }
+
+                    static Result ForEach(Collection source)
+                    {
+                        foreach (Result item in source)
+                            return item; // 1: ForEach
+                        return default;
+                    }
+
+                    static Result Explicit(Collection source)
+                    {
+                        var e = source.GetEnumerator();
+                        if (e.MoveNext())
+                        {
+                            Result item = (Result)(int)e.Current;
+                            return item; // 2: Explicit
+                        }
+                        return default;
+                    }
+
+                    static Result Local()
+                    {
+                        LocalCollection source = new(0);
+                        foreach (Result item in source)
+                            return item; // 3: Local
+                        return default;
+                    }
+                }
+                """;
+            // The foreach expansion uses (V)(T)e.Current per the language spec,
+            // hence the `in` parameter of the user-defined conversion doesn't make a difference.
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics(
+                // (41,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 1: ForEach
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(41, 20),
+                // (51,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 2: Explicit
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(51, 20),
+                // (60,20): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //             return item; // 3: Local
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(60, 20));
+        }
+
+        [Fact]
+        public void ForEach_Current_IndependentOfScopedCollection()
+        {
+            var source = """
+                using System;
+
+                ref struct Collection
+                {
+                    public Enumerator GetEnumerator() => new Enumerator();
+                }
+
+                class Enumerator
+                {
+                    public Span<int> Current => default;
+                    public bool MoveNext() => false;
+                }
+
+                class C
+                {
+                    static ReadOnlySpan<int> M(scoped Collection collection)
+                    {
+                        foreach (ReadOnlySpan<int> item in collection)
+                            return item;
+                        return default;
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics();
+        }
+
+        [Fact]
+        public void CollectionExpression_Spread_GetEnumerator_UnscopedReceiver()
+        {
+            var source = """
+                using System;
+                using System.Collections;
+                using System.Collections.Generic;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct Source
+                {
+                    int _value;
+                    [UnscopedRef] public Enumerator GetEnumerator() => new Enumerator { Value = ref _value };
+                }
+
+                ref struct Enumerator
+                {
+                    public ref int Value;
+                    public Span<int> Current => new Span<int>(ref Value);
+                    public bool MoveNext() => false;
+                }
+
+                ref struct Destination : IEnumerable<Span<int>>
+                {
+                    Span<int> _item;
+                    public void Add(Span<int> item) => _item = item;
+                    public IEnumerator<Span<int>> GetEnumerator() => throw null;
+                    IEnumerator IEnumerable.GetEnumerator() => throw null;
+                }
+
+                class C
+                {
+                    static Destination M() => [..new Source()];
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics(
+                // (29,31): error CS9203: A collection expression of type 'Destination' cannot be used in this context because it may be exposed outside of the current scope.
+                //     static Destination M() => [..new Source()];
+                Diagnostic(ErrorCode.ERR_CollectionExpressionEscape, "[..new Source()]").WithArguments("Destination").WithLocation(29, 31),
+                // (29,32): error CS8352: Cannot use variable '..new Source()' in this context because it may expose referenced variables outside of their declaration scope
+                //     static Destination M() => [..new Source()];
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "..new Source()").WithArguments("..new Source()").WithLocation(29, 32),
+                // (29,32): error CS8350: This combination of arguments to 'Destination.Add(Span<int>)' is disallowed because it may expose variables referenced by parameter 'item' outside of their declaration scope
+                //     static Destination M() => [..new Source()];
+                Diagnostic(ErrorCode.ERR_CallArgMixing, "..new Source()").WithArguments("Destination.Add(System.Span<int>)", "item").WithLocation(29, 32));
+        }
+
+        [Fact]
+        public void CollectionExpression_Spread_Current_UnscopedReceiver()
+        {
+            var source = """
+                using System;
+                using System.Collections;
+                using System.Collections.Generic;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct Source
+                {
+                    public Enumerator GetEnumerator() => default;
+                }
+
+                struct Enumerator
+                {
+                    int _value;
+                    [UnscopedRef] public Span<int> Current => new Span<int>(ref _value);
+                    public bool MoveNext() => false;
+                }
+
+                ref struct Destination : IEnumerable<Span<int>>
+                {
+                    Span<int> _item;
+                    public void Add(Span<int> item) => _item = item;
+                    public IEnumerator<Span<int>> GetEnumerator() => throw null;
+                    IEnumerator IEnumerable.GetEnumerator() => throw null;
+                }
+
+                class C
+                {
+                    static Destination M() => [..new Source()];
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics(
+                // (28,31): error CS9203: A collection expression of type 'Destination' cannot be used in this context because it may be exposed outside of the current scope.
+                //     static Destination M() => [..new Source()];
+                Diagnostic(ErrorCode.ERR_CollectionExpressionEscape, "[..new Source()]").WithArguments("Destination").WithLocation(28, 31),
+                // (28,32): error CS8352: Cannot use variable '..new Source()' in this context because it may expose referenced variables outside of their declaration scope
+                //     static Destination M() => [..new Source()];
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "..new Source()").WithArguments("..new Source()").WithLocation(28, 32),
+                // (28,32): error CS8350: This combination of arguments to 'Destination.Add(Span<int>)' is disallowed because it may expose variables referenced by parameter 'item' outside of their declaration scope
+                //     static Destination M() => [..new Source()];
+                Diagnostic(ErrorCode.ERR_CallArgMixing, "..new Source()").WithArguments("Destination.Add(System.Span<int>)", "item").WithLocation(28, 32));
+        }
+
+        [Fact]
+        public void CollectionExpression_Spread_Current_DoesNotEscapeEnumerator()
+        {
+            var source = """
+                using System;
+                using System.Collections;
+                using System.Collections.Generic;
+                using System.Diagnostics.CodeAnalysis;
+
+                struct Source
+                {
+                    public Enumerator GetEnumerator() => default;
+                }
+
+                ref struct Enumerator
+                {
+                    int _value;
+                    public bool MoveNext() => false;
+                    [UnscopedRef] public Span<int> Current => new Span<int>(ref _value);
+                }
+
+                ref struct Destination : IEnumerable<Span<int>>
+                {
+                    Span<int> _item;
+                    public Destination(Span<int> seed) => _item = seed;
+                    public void Add(Span<int> item) => _item = item;
+                    public IEnumerator<Span<int>> GetEnumerator() => throw null;
+                    IEnumerator IEnumerable.GetEnumerator() => throw null;
+                }
+
+                class C
+                {
+                    static void M()
+                    {
+                        Span<int> seed = stackalloc int[1];
+                        Destination d = [with(seed), ..new Source()];
+                    }
+
+                    static void Explicit()
+                    {
+                        Span<int> seed = stackalloc int[1];
+                        Destination d = new Destination(seed);
+                        {
+                            Source source = new Source();
+                            Enumerator e = source.GetEnumerator();
+                            while (e.MoveNext())
+                            {
+                                Span<int> item = e.Current;
+                                d.Add(item);
+                            }
+                        }
+                    }
+                }
+                """;
+            CreateCompilation(source, targetFramework: TargetFramework.Net100).VerifyDiagnostics(
+                // (32,38): error CS8352: Cannot use variable '..new Source()' in this context because it may expose referenced variables outside of their declaration scope
+                //                 Destination d = [with(seed), ..new Source()];
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "..new Source()").WithArguments("..new Source()").WithLocation(32, 38),
+                // (32,38): error CS8350: This combination of arguments to 'Destination.Add(Span<int>)' is disallowed because it may expose variables referenced by parameter 'item' outside of their declaration scope
+                //                 Destination d = [with(seed), ..new Source()];
+                Diagnostic(ErrorCode.ERR_CallArgMixing, "..new Source()").WithArguments("Destination.Add(System.Span<int>)", "item").WithLocation(32, 38),
+                // (45,23): error CS8352: Cannot use variable 'item' in this context because it may expose referenced variables outside of their declaration scope
+                //                         d.Add(item);
+                Diagnostic(ErrorCode.ERR_EscapeVariable, "item").WithArguments("item").WithLocation(45, 23),
+                // (45,17): error CS8350: This combination of arguments to 'Destination.Add(Span<int>)' is disallowed because it may expose variables referenced by parameter 'item' outside of their declaration scope
+                //                         d.Add(item);
+                Diagnostic(ErrorCode.ERR_CallArgMixing, "d.Add(item)").WithArguments("Destination.Add(System.Span<int>)", "item").WithLocation(45, 17));
         }
 
         [Theory, CombinatorialData, WorkItem("https://github.com/dotnet/roslyn/issues/65353")]

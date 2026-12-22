@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Microsoft.AspNetCore.Razor.Language;
 using Microsoft.CodeAnalysis;
@@ -16,7 +17,6 @@ using Microsoft.CodeAnalysis.CSharp.Formatting;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Razor.Formatting;
 using Microsoft.CodeAnalysis.Razor.Logging;
-using Microsoft.CodeAnalysis.Razor.ProjectSystem;
 using Microsoft.CodeAnalysis.Razor.Telemetry;
 using Microsoft.CodeAnalysis.Razor.TextDifferencing;
 using Microsoft.CodeAnalysis.Razor.Workspaces;
@@ -26,6 +26,7 @@ using Microsoft.CodeAnalysis.Remote.Razor.Formatting;
 using Microsoft.CodeAnalysis.Remote.Razor.ProjectSystem;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.NET.Sdk.Razor.SourceGenerators;
+using Roslyn.Utilities;
 using AspNet80 = Basic.Reference.Assemblies.AspNet80;
 
 namespace Microsoft.AspNetCore.Razor.Microbenchmarks.Formatting;
@@ -37,7 +38,7 @@ public class DocumentFormattingBenchmark
     private const string DocumentRelativePath = "DocumentFormattingBenchmark.cshtml";
     private const string RootNamespace = "Benchmark";
 
-    private static readonly string s_benchmarkRootPath = Path.Combine(Path.GetTempPath(), "RazorBenchmark");
+    private static readonly string s_benchmarkRootPath = Path.Combine(TempPathUtilities.GetTempPath(), "RazorBenchmark");
     private static readonly string s_projectFilePath = Path.Combine(s_benchmarkRootPath, "FormattingBenchmark.csproj");
     private static readonly string s_globalConfigFilePath = Path.Combine(s_benchmarkRootPath, ".globalconfig");
     private static readonly string s_generatedAssemblyPath = Path.Combine(s_benchmarkRootPath, "obj", "DocumentFormattingBenchmark.dll");
@@ -69,7 +70,7 @@ public class DocumentFormattingBenchmark
         }
 
         var document = _workspace.CurrentSolution.GetAdditionalDocument(documentId).AssumeNotNull();
-        var snapshotManager = new RemoteSnapshotManager(NoOpTelemetryReporter.Instance);
+        var snapshotManager = new RemoteSnapshotManager();
         var documentSnapshot = snapshotManager.GetSnapshot(document);
         _documentSnapshot = documentSnapshot;
 
@@ -169,7 +170,7 @@ public class DocumentFormattingBenchmark
             is_global = true
 
             build_property.RazorLangVersion = {{RazorLanguageVersion.Preview}}
-            build_property.RazorConfiguration = {{FallbackRazorConfiguration.Latest.ConfigurationName}}
+            build_property.RazorConfiguration = MVC-3.0
             build_property.RootNamespace = {{RootNamespace}}
 
             # This mirrors the Razor SDK setup used by the Roslyn-based test project shape.
@@ -183,7 +184,7 @@ public class DocumentFormattingBenchmark
 
     private sealed class WorkspaceProvider(Workspace workspace) : IWorkspaceProvider
     {
-        public Workspace GetWorkspace() => workspace;
+        public async ValueTask<Workspace> GetWorkspaceAsync(CancellationToken cancellationToken) => workspace;
     }
 
     private sealed class AnalyzerAssemblyLoader : IAnalyzerAssemblyLoader

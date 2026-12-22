@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using Microsoft.Cci;
 using Microsoft.CodeAnalysis;
@@ -69,6 +70,10 @@ namespace Microsoft.CodeAnalysis.Rebuild
             pdbOptions.TryGetUniqueOption(CompilationOptionNames.Nullable, out var nullable);
             pdbOptions.TryGetUniqueOption(CompilationOptionNames.Unsafe, out var unsafeString);
 
+            var memorySafetyRulesVersion = pdbOptions.TryGetUniqueOption(CompilationOptionNames.MemorySafetyRulesVersion, out var version)
+                ? (MemorySafetyRulesVersion)int.Parse(version, CultureInfo.InvariantCulture)
+                : MemorySafetyRulesVersion.Version1;
+
             CS.LanguageVersionFacts.TryParse(langVersionString, out var langVersion);
 
             var preprocessorSymbols = define == null
@@ -119,6 +124,9 @@ namespace Microsoft.CodeAnalysis.Rebuild
 
                 metadataImportOptions: MetadataImportOptions.Public,
                 nullableContextOptions: nullableOptions);
+
+            // https://github.com/dotnet/roslyn/issues/82789: use constructor option for this when available
+            compilationOptions = compilationOptions.WithMemorySafetyRulesVersion(memorySafetyRulesVersion);
             compilationOptions.DebugPlusMode = plus;
 
             return (compilationOptions, parseOptions);

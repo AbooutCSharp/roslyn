@@ -4,6 +4,7 @@
 
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.CodeAnalysis.Collections;
 using Microsoft.CodeAnalysis.CSharp.Symbols;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -90,7 +91,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 // build anonymous type field descriptor
                 fieldSyntaxNodes[i] = (nameToken.Kind() == SyntaxKind.IdentifierToken) ? (CSharpSyntaxNode)nameToken.Parent! : fieldInitializer;
                 fields[i] = new AnonymousTypeField(
-                    fieldName == null ? "$" + i.ToString() : fieldName,
+                    fieldName == null ? "$" + i.ToString(CultureInfo.InvariantCulture) : fieldName,
                     fieldSyntaxNodes[i].Location,
                     TypeWithAnnotations.Create(fieldType),
                     RefKind.None,
@@ -123,7 +124,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                         {
                             if (symbol.Kind == SymbolKind.Property)
                             {
-                                declarators.Add(new BoundAnonymousPropertyDeclaration(fieldSyntaxNodes[i], (PropertySymbol)symbol, field.Type));
+                                declarators.Add(new BoundAnonymousPropertyDeclaration(fieldSyntaxNodes[i], isInUnsafeRegion: InUnsafeRegion, (PropertySymbol)symbol, field.Type));
                                 break;
                             }
                         }
@@ -141,6 +142,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             //  Finally create a bound node
             return new BoundAnonymousObjectCreationExpression(
                 node,
+                isInUnsafeRegion: InUnsafeRegion,
                 anonymousType.InstanceConstructors[0],
                 boundExpressions.AsImmutableOrNull(),
                 declarators.ToImmutableAndFree(),

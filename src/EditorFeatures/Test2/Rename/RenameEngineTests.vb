@@ -16,9 +16,9 @@ Namespace Microsoft.CodeAnalysis.Editor.UnitTests.Rename
     <UseExportProvider>
     <Trait(Traits.Feature, Traits.Features.Rename)>
     Partial Public Class RenameEngineTests
-        Private ReadOnly _outputHelper As Abstractions.ITestOutputHelper
+        Private ReadOnly _outputHelper As ITestOutputHelper
 
-        Public Sub New(outputHelper As Abstractions.ITestOutputHelper)
+        Public Sub New(outputHelper As ITestOutputHelper)
             _outputHelper = outputHelper
         End Sub
 
@@ -892,6 +892,27 @@ class {|unresolve3:$$D|} // Rename to C
                     </Project>
                 </Workspace>, host:=host, renameTo:="BarBaz")
 
+            End Using
+        End Sub
+
+        <Theory, CombinatorialData>
+        <WorkItem("https://github.com/dotnet/roslyn/issues/84976")>
+        Public Sub RenameCSharpInterfaceDoesNotRenameOrdinaryMethodNamedFinalize(host As RenameTestHost)
+            Using result = RenameEngineResult.Create(_outputHelper,
+                <Workspace>
+                    <Project Language="C#" CommonReferences="true">
+                        <Document>
+                            interface [|$$IEnvironment|]
+                            {
+                                bool Finalize();
+                            }
+                        </Document>
+                    </Project>
+                </Workspace>, host:=host, renameTo:="IRenamed")
+
+                Dim documentText = result.ConflictResolution.NewSolution.Projects.Single().Documents.Single().GetTextAsync().Result.ToString()
+                Assert.Contains("interface IRenamed", documentText)
+                Assert.Contains("bool Finalize();", documentText)
             End Using
         End Sub
 

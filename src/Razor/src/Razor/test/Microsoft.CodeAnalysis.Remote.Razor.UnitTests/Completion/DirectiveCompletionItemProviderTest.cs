@@ -12,7 +12,6 @@ using Microsoft.AspNetCore.Razor.PooledObjects;
 using Microsoft.AspNetCore.Razor.Test.Common;
 using Microsoft.CodeAnalysis.Razor.Completion;
 using Xunit;
-using Xunit.Abstractions;
 using SR = Microsoft.CodeAnalysis.Razor.Workspaces.Resources.SR;
 
 namespace Microsoft.CodeAnalysis.Remote.Razor.Completion;
@@ -205,6 +204,33 @@ public class DirectiveCompletionItemProviderTest(ITestOutputHelper testOutput) :
                 s_mvcDirectiveCollectionVerifiers
             ]
         );
+    }
+
+    [Fact]
+    [WorkItem("https://github.com/dotnet/roslyn/issues/85414")]
+    public void GetDirectiveCompletionItems_DocumentationIncludesSummarySnippet()
+    {
+        var syntaxTree = CreateSyntaxTree("@", RazorFileKind.Component, DocumentationDirective.Directive);
+
+        var completionItems = DirectiveCompletionItemProvider.GetDirectiveCompletionItems(syntaxTree);
+
+        var keyword = Assert.Single(completionItems, item => item.DisplayText == "documentation");
+        Assert.Equal("documentation", keyword.InsertText);
+        Assert.False(keyword.IsSnippet);
+        Assert.Equal(DirectiveCompletionItemProvider.BlockDirectiveCommitCharacters, keyword.CommitCharacters);
+
+        var snippet = Assert.Single(completionItems, item => item.DisplayText == $"documentation {SR.Directive} ...");
+        Assert.Equal(
+            """
+            documentation {
+                <summary>
+                    $0
+                </summary>
+            }
+            """,
+            snippet.InsertText);
+        Assert.True(snippet.IsSnippet);
+        Assert.Equal(DirectiveCompletionItemProvider.BlockDirectiveCommitCharacters, snippet.CommitCharacters);
     }
 
     [Fact]
@@ -440,7 +466,7 @@ public class DirectiveCompletionItemProviderTest(ITestOutputHelper testOutput) :
 
         if (isSnippet)
         {
-            var (insertText, displayText) = DirectiveCompletionItemProvider.SingleLineDirectiveSnippets[directive.Directive];
+            var (insertText, displayText) = DirectiveCompletionItemProvider.DirectiveSnippets[directive.Directive];
 
             Assert.StartsWith(directive.Directive, item.InsertText);
             Assert.Equal(item.InsertText, insertText);

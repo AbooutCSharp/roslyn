@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Xml.Linq;
+using Roslyn.Utilities;
 
 namespace BuildBoss
 {
@@ -77,7 +78,7 @@ namespace BuildBoss
 
                 // Build outside the repository so the generated projects behave like a customer's: no
                 // Directory.Build.props, central package management, or NuGet.config walked up into.
-                var scratchDirectory = Path.Combine(Path.GetTempPath(), "RoslynPackageInstallValidation");
+                var scratchDirectory = Path.Combine(TempPathUtilities.GetTempPath(), "RoslynPackageInstallValidation");
                 var globalPackagesDirectory = Path.Combine(scratchDirectory, ".nuget");
                 PrepareScratchDirectory(scratchDirectory, packagesDirectory, globalPackagesDirectory);
 
@@ -195,6 +196,7 @@ namespace BuildBoss
                             new XAttribute("key", "dotnet-public"),
                             new XAttribute("value", "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json"))),
                     new XElement("packageSourceMapping",
+                        new XElement("clear"),
                         new XElement("packageSource",
                             new XAttribute("key", "package-install-validation-local"),
                             GetLocalPackageMappings(packagesDirectory)),
